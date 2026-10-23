@@ -1,7 +1,7 @@
 import { encode, decode, ExtData } from '@msgpack/msgpack';
 import type { LeafNode, InternalNode, TreeNode, RootPointer, LeafEntry } from './types.js';
 import { toBlob, ARRAY_MARKER, FORMAT_VERSION } from './types.js';
-import type { JSONBlob, JSONValue, StoredValue } from './types.js';
+import type { JSONBlob, StoredBlob, JSONValue, StoredValue } from './types.js';
 import { toHex, hexToBytes } from './hashing.js';
 import { UnsupportedFormatError } from './errors.js';
 
@@ -179,7 +179,8 @@ export function encodeRootPointer(root: RootPointer): JSONBlob {
   }));
 }
 
-export function decodeRootPointer(blob: JSONBlob): RootPointer {
+export function decodeRootPointer(blob: StoredBlob): RootPointer {
+  if (typeof blob !== 'string') throw new UnsupportedFormatError('binary root pointer', FORMAT_VERSION);
   const raw = JSON.parse(blob as string);
   if (raw.format !== FORMAT_VERSION) {
     throw new UnsupportedFormatError(raw.format, FORMAT_VERSION);
@@ -193,27 +194,17 @@ export function decodeRootPointer(blob: JSONBlob): RootPointer {
   };
 }
 
-// ─── Node blob ↔ JSONBlob (base64) ────────────────────────────────────────────
+// ─── Node blob ↔ StoredBlob ───────────────────────────────────────────────────
 
-export function nodeBytesToBlob(bytes: Uint8Array): JSONBlob {
-  return toBlob(uint8ArrayToBase64(bytes));
-}
-
-export function blobToNodeBytes(blob: JSONBlob): Uint8Array {
-  return base64ToUint8Array(blob as string);
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-
-function base64ToUint8Array(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+/** Node bytes go to storage as bytes; see `StoredBlob`. */
+export function nodeBytesToBlob(bytes: Uint8Array): StoredBlob {
   return bytes;
+}
+
+export function blobToNodeBytes(blob: StoredBlob): Uint8Array {
+  if (typeof blob === 'string') {
+    // Format 3 and earlier base64-encoded node bytes so every blob was a string.
+    throw new UnsupportedFormatError('base64 string', FORMAT_VERSION);
+  }
+  return blob;
 }

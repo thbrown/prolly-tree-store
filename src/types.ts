@@ -12,6 +12,17 @@ export type JSONValue =
   | { [x: string]: JSONValue }
   | JSONValue[];
 export type JSONBlob = Brand<string, 'JSONBlob'>;
+/**
+ * What an adapter stores: either a JSON string (the root pointer, calibration
+ * state) or raw bytes (tree nodes).
+ *
+ * Nodes used to be base64-encoded so that everything could be a string, which
+ * cost a flat 33% on every byte written, read and billed. Both targets this
+ * library exists for store bytes natively -- GCS objects and IndexedDB values
+ * -- so adapters take bytes directly and only genuinely textual blobs stay
+ * strings.
+ */
+export type StoredBlob = JSONBlob | Uint8Array;
 export type JSONPatchDocument = Brand<string, 'JSONPatchDocument'>;
 export type JSONPointer = Brand<string, 'JSONPointer'>;
 export type ContentHash = Brand<string, 'ContentHash'>;
@@ -46,11 +57,11 @@ export const toPointer = (s: string): JSONPointer => s as JSONPointer;
 // ─── Storage adapter ─────────────────────────────────────────────────────────
 
 export interface StorageAdapter {
-  persistBlob(key: KeyString, value: JSONBlob): Promise<void>;
-  readBlob(key: KeyString): Promise<JSONBlob>;
+  persistBlob(key: KeyString, value: StoredBlob): Promise<void>;
+  readBlob(key: KeyString): Promise<StoredBlob>;
   deleteBlob(key: KeyString): Promise<void>;
   /** Optional batch read, used to skip writing chunks that already exist. */
-  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, JSONBlob>>;
+  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>>;
   /**
    * Optional prefix listing. Required by `gc()`, which has no other way to find
    * blobs that are no longer referenced. Both IndexedDB (key ranges) and GCS

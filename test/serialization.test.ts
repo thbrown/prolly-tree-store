@@ -124,10 +124,12 @@ describe('encodeRootPointer / decodeRootPointer', () => {
 });
 
 describe('nodeBytesToBlob / blobToNodeBytes', () => {
-  test('roundtrip through base64', () => {
+  test('node blobs stay bytes, with no textual re-encoding', () => {
     const bytes = new Uint8Array([1, 2, 3, 255, 0, 128]);
     const blob = nodeBytesToBlob(bytes);
-    expect(typeof blob).toBe('string');
+    expect(blob).toBeInstanceOf(Uint8Array);
+    // No base64: what is handed to the adapter is exactly the node's bytes.
+    expect((blob as Uint8Array).length).toBe(bytes.length);
     const back = blobToNodeBytes(blob);
     expect(back).toEqual(bytes);
   });
