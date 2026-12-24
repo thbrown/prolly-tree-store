@@ -20,7 +20,7 @@ import { BlobNotFoundError, UnsupportedFormatError } from './errors.js';
  * Walk the tree rooted at `nodeHash` and collect every chunk hex hash into `out`.
  * Used to find the full set of blobs owned by a document before cleanup.
  */
-async function collectAllChunkHexes(
+export async function collectAllChunkHexes(
   nodeHash: Uint8Array,
   docKey: KeyString,
   adapter: StorageAdapter,

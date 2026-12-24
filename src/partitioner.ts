@@ -10,11 +10,13 @@ import type {
 } from './types.js';
 import { DEFAULT_CALIBRATION_TTL_MS } from './types.js';
 import { BlobNotFoundError, RetryableStorageError } from './errors.js';
+import { rootKey } from './tree-utils.js';
 import { get as treeGet, getRootHash as treeGetRootHash } from './tree-read.js';
 import { put as treePut, remove as treeRemove, gc as treeGc } from './tree-write.js';
 import { patch as treePatch } from './tree-patch.js';
 import { diff as treeDiff } from './tree-diff.js';
 import { calibrate, loadState } from './calibration.js';
+import { withSharedChunks, snapshot as treeSnapshot, gcGroup } from './shared-chunks.js';
 
 function withWriteRetries(adapter: StorageAdapter, retries: number): StorageAdapter {
   const retry = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -38,11 +40,31 @@ function withWriteRetries(adapter: StorageAdapter, retries: number): StorageAdap
     ...(adapter.persistBlobIf
       ? { persistBlobIf: (key, value, version) => retry(() => adapter.persistBlobIf!(key, value, version)) }
       : {}),
+    ...(adapter.listBlobVersions ? { listBlobVersions: adapter.listBlobVersions.bind(adapter) } : {}),
+    ...(adapter.deleteBlobIf
+      ? { deleteBlobIf: (key, version) => retry(() => adapter.deleteBlobIf!(key, version)) } : {}),
   };
 }
 
+export interface GcOptions {
+  /**
+   * Leave chunks written more recently than this alone, in case the document
+   * that will reference them is still being written. Must exceed the longest
+   * `put` or `patch`. Defaults to one hour.
+   */
+  graceMs?: number;
+  /**
+   * How long the group's documents must go unchanged before anything is deleted.
+   * Must exceed the time `snapshot` takes. Defaults to 10 seconds.
+   */
+  settleMs?: number;
+}
+
+const READ_ATTEMPTS = 3;
+
 export class ProllyTreeStore {
   private readonly adapter: StorageAdapter;
+  private readonly shared: ReturnType<typeof withSharedChunks> | null;
   private readonly calibrationTtlMs: number;
   private readonly retainStaleChunks: boolean;
   private readonly encoder: ((doc: JSONValue) => JSONValue) | undefined;
@@ -52,9 +74,11 @@ export class ProllyTreeStore {
 
   constructor(options: PartitionerOptions) {
     const retries = options.writeRetries ?? 0;
-    this.adapter = retries > 0 ? withWriteRetries(options.adapter, retries) : options.adapter;
+    const adapter = retries > 0 ? withWriteRetries(options.adapter, retries) : options.adapter;
+    this.shared = options.sharedChunks ? withSharedChunks(adapter) : null;
+    this.adapter = this.shared ?? adapter;
     this.calibrationTtlMs = options.calibrationTtlMs ?? DEFAULT_CALIBRATION_TTL_MS;
-    this.retainStaleChunks = options.retainStaleChunks ?? false;
+    this.retainStaleChunks = options.retainStaleChunks ?? this.shared !== null;
     this.encoder = options.encoder;
     this.decoder = options.decoder;
     this._state = options.initialState
@@ -89,10 +113,29 @@ export class ProllyTreeStore {
     return this._calibratePromise;
   }
 
+  /**
+   * Run an operation again if a chunk disappears under it.
+   *
+   * That happens when another writer replaces the document, and the version being
+   * read is cleaned up, part-way through a walk. Starting over reads the new
+   * version. A chunk that is really missing still fails.
+   */
+  private async onLiveTree<T>(operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await operation();
+      } catch (e) {
+        const lostChunk = e instanceof BlobNotFoundError &&
+          /\/[0-9a-f]{2}\/[0-9a-f]{64}$/.test(e.key as string);
+        if (!lostChunk || attempt === READ_ATTEMPTS) throw e;
+      }
+    }
+  }
+
   // ── Document reads ─────────────────────────────────────────────────────────
 
   async get(key: KeyString, pointer?: JSONPointer): Promise<JSONValue> {
-    const result = await treeGet(key, this.adapter, pointer);
+    const result = await this.onLiveTree(() => treeGet(key, this.adapter, pointer));
     return this.decoder ? this.decoder(result) : result;
   }
 
@@ -115,13 +158,27 @@ export class ProllyTreeStore {
 
   async patch(key: KeyString, patches: JSONPatchDocument): Promise<ContentHash> {
     await this.ensureState();
-    return treePatch(key, patches, this.adapter, this.retainStaleChunks);
+    return this.onLiveTree(() => treePatch(key, patches, this.adapter, this.retainStaleChunks));
+  }
+
+  /**
+   * Make the document at `to` identical to the one at `from`, replacing it.
+   *
+   * Requires `sharedChunks`, and two keys in the same group. Writes one root
+   * pointer whatever the size of the document.
+   *
+   * With `expectedHash`, throws `ConcurrentModificationError` unless `from` still
+   * has that root hash — so a version that nobody has looked at is never copied.
+   */
+  async snapshot(from: KeyString, to: KeyString, expectedHash?: ContentHash): Promise<ContentHash> {
+    if (!this.shared) throw new Error('snapshot() requires the sharedChunks option');
+    return treeSnapshot(from, to, this.shared, expectedHash);
   }
 
   // ── Diffing ────────────────────────────────────────────────────────────────
 
   async diff(keyA: KeyString, keyB: KeyString): Promise<JSONPatchDocument> {
-    return treeDiff(keyA, keyB, this.adapter);
+    return this.onLiveTree(() => treeDiff(keyA, keyB, this.adapter));
   }
 
   // ── Maintenance ────────────────────────────────────────────────────────────
@@ -138,7 +195,7 @@ export class ProllyTreeStore {
    */
   async compact(key: KeyString): Promise<ContentHash> {
     const state = await this.ensureState();
-    const value = await treeGet(key, this.adapter);
+    const value = await this.onLiveTree(() => treeGet(key, this.adapter));
     return treePut(key, value, this.adapter, state, this.retainStaleChunks);
   }
 
@@ -148,14 +205,21 @@ export class ProllyTreeStore {
    *
    * Reclaims chunks left behind by an interrupted write, and by `put` when
    * `retainStaleChunks` is set. Requires `listBlobs` on the adapter.
+   *
+   * With `sharedChunks` this covers every document in `key`'s group, whether or
+   * not `key` itself exists, and is safe to run alongside writers. The options
+   * apply only then.
    */
-  async gc(key: KeyString): Promise<number> {
+  async gc(key: KeyString, options: GcOptions = {}): Promise<number> {
+    if (this.shared) return gcGroup(key, this.shared, options.graceMs, options.settleMs);
     return treeGc(key, this.adapter);
   }
 
   // ── Deletion ───────────────────────────────────────────────────────────────
 
   async delete(key: KeyString): Promise<void> {
+    // Other documents may be using the same chunks; `gc` works out which are not.
+    if (this.shared) return this.shared.deleteBlob(rootKey(key));
     return treeRemove(key, this.adapter);
   }
 

@@ -80,6 +80,20 @@ export interface StorageAdapter {
    * not exist. Throws `ConcurrentModificationError` otherwise.
    */
   persistBlobIf?(key: KeyString, value: StoredBlob, expectedVersion: string | null): Promise<void>;
+  /**
+   * Optional: like `listBlobs`, with each blob's version and age. Required, with
+   * `deleteBlobIf`, by `sharedChunks`, whose `gc` runs alongside writers.
+   */
+  listBlobVersions?(prefix: string): Promise<BlobVersion[]>;
+  /** Delete the blob only if it is still at `expectedVersion`; says whether it did. */
+  deleteBlobIf?(key: KeyString, expectedVersion: string): Promise<boolean>;
+}
+
+export interface BlobVersion {
+  key: KeyString;
+  version: string;
+  /** When this version was written, in unix ms. */
+  updatedAt: number;
 }
 
 export interface VersionedBlob {
@@ -117,6 +131,15 @@ export interface PartitionerOptions {
    * reclaims them once readers have moved on. Defaults to false.
    */
   retainStaleChunks?: boolean;
+  /**
+   * Let documents whose keys differ only after the last slash, such as
+   * `acct1/local` and `acct1/ancestor`, share their chunks. Identical content is
+   * then stored once, and `snapshot` copies a document with one small write.
+   *
+   * Nothing but `gc` ever deletes chunks in this mode, so it has to be run now
+   * and then. Every store that opens these documents must set this option.
+   */
+  sharedChunks?: boolean;
   /**
    * Optional document-level transform applied to the value before it is
    * flattened and stored. `decoder` is the inverse, applied after the

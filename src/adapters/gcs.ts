@@ -1,5 +1,5 @@
 import type { Readable } from 'node:stream';
-import type { StorageAdapter, KeyString, StoredBlob, VersionedBlob } from '../types.js';
+import type { StorageAdapter, KeyString, StoredBlob, VersionedBlob, BlobVersion } from '../types.js';
 import {
   BlobNotFoundError,
   ConcurrentModificationError,
@@ -13,7 +13,11 @@ import {
  */
 export interface GcsBucket {
   file(name: string): GcsFile;
-  getFiles(query: object): Promise<[Array<{ name: string }>, ...unknown[]]>;
+  getFiles(query: object): Promise<[Array<{
+    name: string;
+    generation?: string | number;
+    timeCreated?: string;
+  }>, ...unknown[]]>;
 }
 
 export interface GcsFile {
@@ -122,6 +126,30 @@ export class GcsStorageAdapter implements StorageAdapter {
     const [files] = await this.request(prefix as KeyString, () =>
       this.bucket.getFiles({ prefix: this.prefix + prefix, fields: 'items(name),nextPageToken' }));
     return files.map(f => f.name.slice(this.prefix.length) as KeyString);
+  }
+
+  async listBlobVersions(prefix: string): Promise<BlobVersion[]> {
+    const [files] = await this.request(prefix as KeyString, () => this.bucket.getFiles({
+      prefix: this.prefix + prefix,
+      fields: 'items(name,generation,timeCreated),nextPageToken',
+    }));
+    // Given `fields`, the client returns the listed objects as they are, not as
+    // Files. An overwrite makes a new generation, so `timeCreated` is its write time.
+    return files.map(f => ({
+      key: f.name.slice(this.prefix.length) as KeyString,
+      version: String(f.generation),
+      updatedAt: Date.parse(f.timeCreated!),
+    }));
+  }
+
+  async deleteBlobIf(key: KeyString, expectedVersion: string): Promise<boolean> {
+    try {
+      await this.request(key, () => this.file(key).delete({ ifGenerationMatch: expectedVersion }));
+      return true;
+    } catch (e) {
+      if (e instanceof ConcurrentModificationError || e instanceof BlobNotFoundError) return false;
+      throw e;
+    }
   }
 
   private file(key: KeyString): GcsFile {

@@ -99,6 +99,7 @@ Each node carries two hashes:
 | `calibrationTtlMs` | `number` | 7 days | How long a persisted calibration result is reused |
 | `writeRetries` | `number` | `0` | Extra attempts on a failed write, for `RetryableStorageError` only |
 | `retainStaleChunks` | `boolean` | `false` | Keep chunks a `put` replaced, for `gc()` to reclaim later |
+| `sharedChunks` | `boolean` | `false` | Let related documents share chunks. See [Shared chunks](#shared-chunks) |
 | `encoder` / `decoder` | `(doc) => doc` | — | Document-level transform applied before storing / after reading |
 
 ### `put(key, value)` → `ContentHash`
@@ -150,6 +151,12 @@ await store.patch(K('v1'), patch);
 await store.getRootHash(K('v1')) === await store.getRootHash(K('v2')); // true
 ```
 
+### `snapshot(from, to, expectedHash?)` → `ContentHash`
+
+Makes the document at `to` identical to the one at `from`, with one small write whatever its size. Needs [`sharedChunks`](#shared-chunks), and both keys in the same group.
+
+Pass the root hash you last saw as `expectedHash` to get a `ConcurrentModificationError`, and no copy, if `from` has changed since.
+
 ### `getRootHash(key)` → `ContentHash`
 
 The chunk-size-independent `entryHash`, fetching only the root pointer blob.
@@ -169,6 +176,24 @@ Deletes chunks under `key` that the current tree no longer references, returning
 <img src="https://raw.githubusercontent.com/thbrown/prolly-tree-store/master/docs/images/delete-gc.gif" alt="delete walks the tree and removes every chunk the document owns. A write interrupted before the root pointer commits leaves unreachable chunks, which gc lists by prefix and removes." width="760">
 
 Two things leave chunks behind: a write interrupted before its root pointer commits, and `retainStaleChunks`.
+
+### Shared chunks
+
+Syncing usually means keeping two nearly identical documents: the current one, and the version last agreed with the other side. With `sharedChunks: true`, documents whose keys differ only after the last slash store their chunks together:
+
+```typescript
+const store = new ProllyTreeStore({ adapter, sharedChunks: true });
+
+const hash = await store.put(K('acct1/local'), doc);
+await store.snapshot(K('acct1/local'), K('acct1/ancestor'), hash); // one small write
+
+await store.gc(K('acct1/local')); // cleans up the whole acct1 group
+```
+
+- **You have to run `gc`.** `put`, `patch` and `delete` never remove chunks in this mode, because another document may be using them. `gc(key)` covers every document in the group and is safe to run while others write.
+- `gc` skips chunks written in the last hour (`graceMs`), which must be longer than your longest `put`, and waits 10 seconds (`settleMs`) to be sure nothing is in progress. If the group keeps changing it throws `ConcurrentModificationError` and deletes nothing; try again later. Run it in the background, not during a request.
+- Every store that opens these documents must set the option. Documents stored without it have to be `put` again.
+- The adapter must implement `listBlobs`, `readBlobVersioned`, `persistBlobIf`, `listBlobVersions` and `deleteBlobIf`. The included GCS and memory adapters do.
 
 ### `calibrate()` → `PartitionerState`
 
@@ -193,15 +218,19 @@ interface StorageAdapter {
   // Compare-and-swap for root pointers. Implement both or neither.
   readBlobVersioned?(key: KeyString): Promise<{ value: StoredBlob; version: string }>;
   persistBlobIf?(key: KeyString, value: StoredBlob, expectedVersion: string | null): Promise<void>;
+
+  // Also required by sharedChunks.
+  listBlobVersions?(prefix: string): Promise<Array<{ key: KeyString; version: string; updatedAt: number }>>;
+  deleteBlobIf?(key: KeyString, expectedVersion: string): Promise<boolean>; // false if it had changed
 }
 ```
 
 Keys look like:
 
 - `__root__/{documentKey}` — the root pointer, one small JSON string per document
-- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, as msgpack bytes, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters
+- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, as msgpack bytes, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters (`shared/{group}/…` with `sharedChunks`)
 
-Chunk keys are **namespaced per document**. That is what makes `delete` and `gc` safe without reference counting: no other document can point at these chunks. The cost is that two documents holding identical content store it twice — there is no cross-document sharing.
+By default chunk keys are **namespaced per document**. That is what makes `delete` and `gc` safe without reference counting: no other document can point at these chunks. The cost is that two documents holding identical content store it twice; `sharedChunks` trades that for a `gc` you have to run.
 
 Because chunk keys are content-addressed, `persistBlob` is idempotent and safe to race. Root pointer writes are last-writer-wins unless the adapter implements the compare-and-swap pair, in which case the losing writer gets a `ConcurrentModificationError` and should re-read and retry.
 
