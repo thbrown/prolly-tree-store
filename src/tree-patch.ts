@@ -12,7 +12,6 @@ import {
   decodeRootPointer,
   encodeNode,
   nodeBytesToBlob,
-  encodeRootPointer,
 } from './serialization.js';
 import { entryHashToContentHash, toHex, hexToBytes } from './hashing.js';
 import {
@@ -24,7 +23,7 @@ import {
 } from './prolly.js';
 import type { Child, BuiltNode } from './prolly.js';
 import * as jsonpatch from 'fast-json-patch';
-import { rootKey, chunkKey, fetchNode, newNodeCache } from './tree-utils.js';
+import { chunkKey, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
 import { treeReader } from './prefix-scan.js';
 import { PendingState, applyOps } from './patch-overlay.js';
@@ -243,8 +242,8 @@ export async function patch(
 ): Promise<ContentHash> {
   const ops: jsonpatch.Operation[] = JSON.parse(patches as string);
 
-  const rootBlob = await adapter.readBlob(rootKey(key));
-  const rootPtr = decodeRootPointer(rootBlob);
+  const base = await readRootBlob(key, adapter);
+  const rootPtr = decodeRootPointer(base.value);
 
   if (ops.length === 0) return entryHashToContentHash(rootPtr.entryHash);
 
@@ -273,13 +272,13 @@ export async function patch(
   );
 
   // Commit new root pointer
-  await adapter.persistBlob(rootKey(key), encodeRootPointer({
+  await commitRoot(key, {
     format: rootPtr.format,
     chunkHash: result.chunkHash,
     entryHash: result.entryHash,
     chunkSize: rootPtr.chunkSize,
     calibratedAt: rootPtr.calibratedAt,
-  }));
+  }, base.version, adapter);
 
   // Delete the nodes the walk replaced, except any that the new tree still
   // points at: a node rewritten to identical bytes, or a retained sibling.

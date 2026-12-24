@@ -1,7 +1,7 @@
-import type { StorageAdapter, KeyString, TreeNode } from './types.js';
+import type { StorageAdapter, KeyString, TreeNode, RootPointer, VersionedBlob } from './types.js';
 import { ROOT_PREFIX, CHUNK_PREFIX, toKey } from './types.js';
 import { toHex } from './hashing.js';
-import { decodeNode, blobToNodeBytes } from './serialization.js';
+import { decodeNode, blobToNodeBytes, encodeRootPointer } from './serialization.js';
 
 export { toHex };
 export { hexToBytes } from './hashing.js';
@@ -18,6 +18,34 @@ export function chunkPrefix(docKey: KeyString): string {
 export function chunkKey(docKey: KeyString, chunkHashBytes: Uint8Array): KeyString {
   const hex = toHex(chunkHashBytes);
   return toKey(`${chunkPrefix(docKey)}${hex.slice(0, 2)}/${hex}`);
+}
+
+/** Read a root pointer blob, with the version to commit against if there is one. */
+export async function readRootBlob(
+  docKey: KeyString,
+  adapter: StorageAdapter
+): Promise<{ value: VersionedBlob['value']; version?: string }> {
+  return adapter.readBlobVersioned
+    ? adapter.readBlobVersioned(rootKey(docKey))
+    : { value: await adapter.readBlob(rootKey(docKey)) };
+}
+
+/**
+ * Commit a root pointer over the version the caller read (`null` if there was
+ * none). Unconditional on adapters without compare-and-swap.
+ */
+export async function commitRoot(
+  docKey: KeyString,
+  root: RootPointer,
+  baseVersion: string | null | undefined,
+  adapter: StorageAdapter
+): Promise<void> {
+  const blob = encodeRootPointer(root);
+  if (adapter.persistBlobIf && baseVersion !== undefined) {
+    await adapter.persistBlobIf(rootKey(docKey), blob, baseVersion);
+  } else {
+    await adapter.persistBlob(rootKey(docKey), blob);
+  }
 }
 
 /**

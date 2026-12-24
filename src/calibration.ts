@@ -1,6 +1,7 @@
 import type { StorageAdapter, PartitionerState } from './types.js';
 import { CALIBRATION_KEY, DEFAULT_CALIBRATION_TTL_MS, toKey, toBlob } from './types.js';
 import { BlobNotFoundError } from './errors.js';
+import { blobToText } from './serialization.js';
 
 const PROBE_SIZES = [4096, 65536, 524288]; // 4 KB, 64 KB, 512 KB
 const PROBE_READS = 3;
@@ -105,7 +106,7 @@ export async function loadState(
 ): Promise<PartitionerState | null> {
   try {
     const blob = await adapter.readBlob(CALIBRATION_KEY);
-    const state: PartitionerState = JSON.parse(blob as string);
+    const state: PartitionerState = JSON.parse(blobToText(blob));
     const age = Date.now() - new Date(state.calibratedAt).getTime();
     if (age > ttlMs) return null;
     return state;

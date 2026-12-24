@@ -32,6 +32,12 @@ function withWriteRetries(adapter: StorageAdapter, retries: number): StorageAdap
     readBlob: adapter.readBlob.bind(adapter),
     deleteBlob: (key) => retry(() => adapter.deleteBlob(key)),
     ...(adapter.readBlobs ? { readBlobs: adapter.readBlobs.bind(adapter) } : {}),
+    ...(adapter.listBlobs ? { listBlobs: adapter.listBlobs.bind(adapter) } : {}),
+    ...(adapter.readBlobVersioned
+      ? { readBlobVersioned: adapter.readBlobVersioned.bind(adapter) } : {}),
+    ...(adapter.persistBlobIf
+      ? { persistBlobIf: (key, value, version) => retry(() => adapter.persistBlobIf!(key, value, version)) }
+      : {}),
   };
 }
 

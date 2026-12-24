@@ -3,6 +3,7 @@ export {
   BlobNotFoundError,
   PatchTestFailedError,
   RetryableStorageError,
+  ConcurrentModificationError,
   UnsupportedPatchOperationError,
   InvalidDocumentError,
   UnsupportedFormatError,
@@ -17,6 +18,8 @@ export type {
   JSONPointer,
   ContentHash,
   StorageAdapter,
+  StoredBlob,
+  VersionedBlob,
   PartitionerState,
   PartitionerOptions,
 } from './types.js';

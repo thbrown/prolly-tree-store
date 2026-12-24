@@ -20,7 +20,7 @@ export type JSONBlob = Brand<string, 'JSONBlob'>;
  * cost a flat 33% on every byte written, read and billed. Both targets this
  * library exists for store bytes natively -- GCS objects and IndexedDB values
  * -- so adapters take bytes directly and only genuinely textual blobs stay
- * strings.
+ * strings. An adapter may hand textual blobs back as UTF-8 bytes.
  */
 export type StoredBlob = JSONBlob | Uint8Array;
 export type JSONPatchDocument = Brand<string, 'JSONPatchDocument'>;
@@ -68,6 +68,24 @@ export interface StorageAdapter {
    * (prefix queries) support this.
    */
   listBlobs?(prefix: string): Promise<KeyString[]>;
+  /**
+   * Optional compare-and-swap pair, used to commit the root pointer. With it, a
+   * writer whose base version has been replaced gets a
+   * `ConcurrentModificationError` instead of silently discarding the other
+   * writer's change. Implement both or neither.
+   */
+  readBlobVersioned?(key: KeyString): Promise<VersionedBlob>;
+  /**
+   * Write only if the blob is still at `expectedVersion`; `null` means it must
+   * not exist. Throws `ConcurrentModificationError` otherwise.
+   */
+  persistBlobIf?(key: KeyString, value: StoredBlob, expectedVersion: string | null): Promise<void>;
+}
+
+export interface VersionedBlob {
+  value: StoredBlob;
+  /** Opaque token that changes on every write, e.g. a GCS object generation. */
+  version: string;
 }
 
 // ─── Calibration ─────────────────────────────────────────────────────────────
