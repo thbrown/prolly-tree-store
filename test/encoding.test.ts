@@ -29,7 +29,7 @@ describe('pointerSegments', () => {
   });
 
   test('root pointer has no segments', () => {
-    expect(pointerSegments('/')).toEqual([]);
+    expect(pointerSegments('/')).toEqual([escapeSegment('')]); // the member named ""
   });
 
   test('single segment', () => {

@@ -13,7 +13,7 @@ import { buildNodes } from './prolly.js';
 import type { Child } from './prolly.js';
 import { nodeBytesToBlob, decodeRootPointer, decodeNode, blobToNodeBytes } from './serialization.js';
 import { entryHashToContentHash, toHex, hexToBytes } from './hashing.js';
-import { rootKey, chunkKey, chunkPrefix, readRootBlob, commitRoot } from './tree-utils.js';
+import { rootKey, chunkKey, chunkPrefix, isChunkUnder, readRootBlob, commitRoot } from './tree-utils.js';
 import { BlobNotFoundError, UnsupportedFormatError } from './errors.js';
 
 /**
@@ -168,7 +168,7 @@ export async function gc(key: KeyString, adapter: StorageAdapter): Promise<numbe
   }
 
   const prefix = chunkPrefix(key);
-  const stored = await adapter.listBlobs(prefix);
+  const stored = (await adapter.listBlobs(prefix)).filter(k => isChunkUnder(prefix, k as string));
 
   let rootPtr: RootPointer;
   try {

@@ -15,6 +15,17 @@ export function chunkPrefix(docKey: KeyString): string {
   return `${CHUNK_PREFIX}${docKey as string}/`;
 }
 
+/**
+ * Whether `blobKey` is a chunk directly under `prefix`.
+ *
+ * Document keys may contain slashes, so listing `chunks/a/` also returns the
+ * chunks of a document named `a/b`. Only what `chunkKey` could have produced for
+ * this prefix belongs to it.
+ */
+export function isChunkUnder(prefix: string, blobKey: string): boolean {
+  return blobKey.startsWith(prefix) && /^([0-9a-f]{2})\/\1[0-9a-f]{62}$/.test(blobKey.slice(prefix.length));
+}
+
 export function chunkKey(docKey: KeyString, chunkHashBytes: Uint8Array): KeyString {
   const hex = toHex(chunkHashBytes);
   return toKey(`${chunkPrefix(docKey)}${hex.slice(0, 2)}/${hex}`);

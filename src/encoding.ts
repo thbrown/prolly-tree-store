@@ -77,7 +77,8 @@ export const APPEND_TOKEN = '-';
 /**
  * Split an RFC 6901 JSON Pointer into its segments.
  *
- * Segments are returned in their *escaped* form, which is exactly the form
+ * Segments are returned in their stored form, which is the pointer's own escaped
+ * form except that an empty segment becomes `EMPTY_SEGMENT`. That is the form
  * `flattenDocument` stores object keys in — so a segment can be compared to a
  * stored tree key segment directly. Padding of array indices is deliberately
  * NOT done here: whether a numeric segment is an array index or an object key
@@ -86,9 +87,9 @@ export const APPEND_TOKEN = '-';
  */
 export function pointerSegments(pointer: JSONPointer | string): string[] {
   const p = pointer as string;
-  if (p === '' || p === '/') return [];
+  if (p === '') return [];
   const raw = p.startsWith('/') ? p.slice(1) : p;
-  return raw.split('/');
+  return raw.split('/').map(segment => segment || EMPTY_SEGMENT);
 }
 
 /**
@@ -96,26 +97,40 @@ export function pointerSegments(pointer: JSONPointer | string): string[] {
  *
  * "players\x000000000003\x00stats\x00era" → "/players/3/stats/era"
  *
- * Segments are already stored escaped, so they are emitted verbatim; only
- * padded array indices are converted back to plain numbers.
+ * Segments are already stored escaped, so they are emitted verbatim apart from
+ * `EMPTY_SEGMENT` and padded array indices.
  */
 export function treeKeyToPointer(treeKey: string): JSONPointer {
   if (treeKey === '') return toPointer('');
 
   const segments = treeKey
     .split(SEP)
-    .map(segment => (isPaddedIndex(segment) ? String(parseInt(segment, 10)) : segment));
+    .map(segment => {
+      if (segment === EMPTY_SEGMENT) return '';
+      return isPaddedIndex(segment) ? String(parseInt(segment, 10)) : segment;
+    });
 
   return toPointer('/' + segments.join('/'));
 }
 
-/** Escape an object key into its stored / pointer-segment form (RFC 6901). */
+/**
+ * How the object key `""` is stored.
+ *
+ * An empty segment would make a member's tree key equal to its container's, so
+ * the two would overwrite each other. RFC 6901 escapes every `~` as `~0`, so no
+ * other key can produce this.
+ */
+const EMPTY_SEGMENT = '~2';
+
+/** Escape an object key into its stored form (RFC 6901, plus `EMPTY_SEGMENT`). */
 export function escapeSegment(key: string): string {
+  if (key === '') return EMPTY_SEGMENT;
   return key.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
 /** Inverse of `escapeSegment`. */
 export function unescapeSegment(segment: string): string {
+  if (segment === EMPTY_SEGMENT) return '';
   return segment.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
@@ -252,7 +267,14 @@ function _unflatten(entries: [string, StoredValue][]): JSONValue {
 
   const obj: Record<string, JSONValue> = {};
   for (const [head, group] of groups) {
-    obj[unescapeSegment(head)] = _unflatten(group);
+    const key = unescapeSegment(head);
+    const value = _unflatten(group);
+    if (key === '__proto__') {
+      // Assignment would set the prototype and lose the member.
+      Object.defineProperty(obj, key, { value, enumerable: true, configurable: true, writable: true });
+    } else {
+      obj[key] = value;
+    }
   }
   return obj;
 }
