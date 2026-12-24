@@ -179,9 +179,13 @@ export function encodeRootPointer(root: RootPointer): JSONBlob {
   }));
 }
 
+/** Textual blobs may come back from an adapter as a string or as UTF-8 bytes. */
+export function blobToText(blob: StoredBlob): string {
+  return typeof blob === 'string' ? blob : new TextDecoder().decode(blob);
+}
+
 export function decodeRootPointer(blob: StoredBlob): RootPointer {
-  if (typeof blob !== 'string') throw new UnsupportedFormatError('binary root pointer', FORMAT_VERSION);
-  const raw = JSON.parse(blob as string);
+  const raw = JSON.parse(blobToText(blob));
   if (raw.format !== FORMAT_VERSION) {
     throw new UnsupportedFormatError(raw.format, FORMAT_VERSION);
   }

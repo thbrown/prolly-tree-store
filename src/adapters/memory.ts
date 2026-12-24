@@ -1,5 +1,5 @@
-import type { StorageAdapter, KeyString, StoredBlob } from '../types.js';
-import { BlobNotFoundError } from '../errors.js';
+import type { StorageAdapter, KeyString, StoredBlob, VersionedBlob } from '../types.js';
+import { BlobNotFoundError, ConcurrentModificationError } from '../errors.js';
 
 /**
  * In-process Map-backed StorageAdapter.
@@ -7,9 +7,12 @@ import { BlobNotFoundError } from '../errors.js';
  */
 export class MemoryStorageAdapter implements StorageAdapter {
   private store = new Map<string, StoredBlob>();
+  private versions = new Map<string, number>();
+  private nextVersion = 1;
 
   async persistBlob(key: KeyString, value: StoredBlob): Promise<void> {
     this.store.set(key as string, value);
+    this.versions.set(key as string, this.nextVersion++);
   }
 
   async readBlob(key: KeyString): Promise<StoredBlob> {
@@ -20,6 +23,24 @@ export class MemoryStorageAdapter implements StorageAdapter {
 
   async deleteBlob(key: KeyString): Promise<void> {
     this.store.delete(key as string);
+    this.versions.delete(key as string);
+  }
+
+  async readBlobVersioned(key: KeyString): Promise<VersionedBlob> {
+    const version = String(this.versions.get(key as string));
+    return { value: await this.readBlob(key), version };
+  }
+
+  async persistBlobIf(
+    key: KeyString,
+    value: StoredBlob,
+    expectedVersion: string | null
+  ): Promise<void> {
+    const current = this.versions.get(key as string);
+    if ((current === undefined ? null : String(current)) !== expectedVersion) {
+      throw new ConcurrentModificationError(key);
+    }
+    await this.persistBlob(key, value);
   }
 
   async readBlobs(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>> {

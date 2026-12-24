@@ -10,9 +10,10 @@ import type {
 import { DEFAULT_CHUNK_SIZE, FORMAT_VERSION } from './types.js';
 import { flattenDocument } from './encoding.js';
 import { buildTree } from './prolly.js';
-import { encodeRootPointer, nodeBytesToBlob, decodeRootPointer, decodeNode, blobToNodeBytes } from './serialization.js';
+import { nodeBytesToBlob, decodeRootPointer, decodeNode, blobToNodeBytes } from './serialization.js';
 import { entryHashToContentHash, toHex, hexToBytes } from './hashing.js';
-import { rootKey, chunkKey, chunkPrefix } from './tree-utils.js';
+import { rootKey, chunkKey, chunkPrefix, readRootBlob, commitRoot } from './tree-utils.js';
+import { BlobNotFoundError, UnsupportedFormatError } from './errors.js';
 
 /**
  * Walk the tree rooted at `nodeHash` and collect every chunk hex hash into `out`.
@@ -32,6 +33,12 @@ async function collectAllChunkHexes(
   const node = decodeNode(blobToNodeBytes(blob), nodeHash);
 
   if (node.type === 0x01) {
+    // Level-1 children are leaves, which reference nothing: their hashes are
+    // all that is needed, so the bulk of the document is never fetched.
+    if (node.level === 1) {
+      for (const child of node.children) out.add(toHex(child));
+      return;
+    }
     await Promise.all(
       (node as InternalNode).children.map(ch => collectAllChunkHexes(ch, docKey, adapter, out))
     );
@@ -59,14 +66,18 @@ export async function put(
   // Skipped entirely when stale chunks are retained — walking the old tree is
   // O(n) reads, and there is nothing to do with the result.
   const oldChunkHexes = new Set<string>();
-  if (!retainStaleChunks) {
-    try {
-      const oldRootBlob = await adapter.readBlob(rootKey(key));
-      const oldRootPtr = decodeRootPointer(oldRootBlob);
+  let baseVersion: string | null | undefined = null;
+  try {
+    const base = await readRootBlob(key, adapter);
+    baseVersion = base.version;
+    if (!retainStaleChunks) {
+      const oldRootPtr = decodeRootPointer(base.value);
       await collectAllChunkHexes(oldRootPtr.chunkHash, key, adapter, oldChunkHexes);
-    } catch {
-      // No existing document — nothing to clean up
     }
+  } catch (e) {
+    // No existing document, or one that cannot be walked and is being replaced.
+    // Any other failure must surface: it says nothing about what is stored.
+    if (!(e instanceof BlobNotFoundError || e instanceof UnsupportedFormatError)) throw e;
   }
 
   // Flatten the document into sorted (treeKey → StoredValue) entries
@@ -101,7 +112,7 @@ export async function put(
     chunkSize,
     calibratedAt: Date.now(),
   };
-  await adapter.persistBlob(rootKey(key), encodeRootPointer(rootPointer));
+  await commitRoot(key, rootPointer, baseVersion, adapter);
 
   // Delete chunks that belonged to the old tree but not the new one
   const newChunkHexes = new Set(allNodes.keys());
@@ -137,8 +148,10 @@ export async function gc(key: KeyString, adapter: StorageAdapter): Promise<numbe
   let rootPtr: RootPointer;
   try {
     rootPtr = decodeRootPointer(await adapter.readBlob(rootKey(key)));
-  } catch {
-    // No document: every chunk under the prefix is unreachable.
+  } catch (e) {
+    // Only a definite "not found" means the chunks are unreachable. Treating a
+    // timeout or a 503 the same way would delete a live document.
+    if (!(e instanceof BlobNotFoundError)) throw e;
     await Promise.all(stored.map(blobKey => adapter.deleteBlob(blobKey)));
     return stored.length;
   }
@@ -170,7 +183,8 @@ export async function remove(
   let rootPtr: RootPointer;
   try {
     rootPtr = decodeRootPointer(await adapter.readBlob(rKey));
-  } catch {
+  } catch (e) {
+    if (!(e instanceof BlobNotFoundError)) throw e;
     return; // Key doesn't exist — no-op
   }
 
@@ -178,10 +192,11 @@ export async function remove(
   const chunkHexes = new Set<string>();
   await collectAllChunkHexes(rootPtr.chunkHash, key, adapter, chunkHexes);
 
-  // Delete all chunk blobs then the root pointer
-  await Promise.all([
-    ...[...chunkHexes].map(hex => adapter.deleteBlob(chunkKey(key, hexToBytes(hex)))),
-    adapter.deleteBlob(rKey),
-  ]);
+  // Root first: an interruption then leaves orphans for `gc`, not a root that
+  // points at missing chunks.
+  await adapter.deleteBlob(rKey);
+  await Promise.all(
+    [...chunkHexes].map(hex => adapter.deleteBlob(chunkKey(key, hexToBytes(hex))))
+  );
 }
 
