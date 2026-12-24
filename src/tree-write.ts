@@ -46,6 +46,22 @@ export async function collectAllChunkHexes(
   }
 }
 
+/** Longest `put` computes before letting anything else on the thread run, in ms. */
+const MAX_BLOCKING_MS = 25;
+
+/**
+ * Resolves on a later turn of the event loop, so that rendering, input and other
+ * requests get a chance to run. Unlike a timer, a message is not slowed down in
+ * a background tab.
+ */
+function nextTurn(): Promise<void> {
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  });
+}
+
 /** Bytes of finished chunks `put` lets queue for storage before it waits. */
 const MAX_IN_FLIGHT_BYTES = 16 * 1024 * 1024;
 
@@ -85,7 +101,8 @@ class WriteQueue {
  *
  * Chunks are written while the tree is still being built, so a `put` that fails
  * part-way can leave some behind for `gc`. The stored document is untouched
- * until the root pointer is committed.
+ * until the root pointer is committed. `value` must not be modified until the
+ * returned promise settles.
  */
 export async function put(
   key: KeyString,
@@ -118,7 +135,12 @@ export async function put(
   const writes = new WriteQueue();
   const newChunkHexes = new Set<string>();
   let root!: Child;
+  let turnStarted = performance.now();
   for (const { child, bytes } of buildNodes(flattenEntries(value), chunkSize)) {
+    if (performance.now() - turnStarted > MAX_BLOCKING_MS) {
+      await nextTurn();
+      turnStarted = performance.now();
+    }
     root = child;
     const hex = toHex(child.chunkHash);
     newChunkHexes.add(hex);

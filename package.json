@@ -13,6 +13,10 @@
     "./gcs": {
       "import": "./dist/adapters/gcs.js",
       "types": "./dist/adapters/gcs.d.ts"
+    },
+    "./indexeddb": {
+      "import": "./dist/adapters/indexeddb.js",
+      "types": "./dist/adapters/indexeddb.d.ts"
     }
   },
   "files": [
@@ -42,6 +46,7 @@
     "@google-cloud/storage": "^7.22.0",
     "@types/node": "^25.6.0",
     "@vitest/coverage-v8": "^4.1.4",
+    "fake-indexeddb": "^6.2.9",
     "typescript": "^5.9.3",
     "vitest": "^4.1.4"
   }
