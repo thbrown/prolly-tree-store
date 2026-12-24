@@ -193,7 +193,7 @@ await store.gc(K('acct1/local')); // cleans up the whole acct1 group
 - **You have to run `gc`.** `put`, `patch` and `delete` never remove chunks in this mode, because another document may be using them. `gc(key)` covers every document in the group and is safe to run while others write.
 - `gc` skips chunks written in the last hour (`graceMs`), which must be longer than your longest `put`, and waits 10 seconds (`settleMs`) to be sure nothing is in progress. If the group keeps changing it throws `ConcurrentModificationError` and deletes nothing; try again later. Run it in the background, not during a request.
 - Every store that opens these documents must set the option. Documents stored without it have to be `put` again.
-- The adapter must implement `listBlobs`, `readBlobVersioned`, `persistBlobIf`, `listBlobVersions` and `deleteBlobIf`. The included GCS and memory adapters do.
+- The adapter must implement `listBlobs`, `readBlobVersioned`, `persistBlobIf`, `listBlobVersions` and `deleteBlobIf`. The [included adapters](#adapters) do.
 
 ### `calibrate()` → `PartitionerState`
 
@@ -202,6 +202,16 @@ Measures adapter latency and derives a `chunkSize`, then persists the result so 
 A changed `chunkSize` never invalidates stored data — `get`, `diff` and `getRootHash` are chunk-size agnostic, and `patch` keeps a document's existing chunk size. Only `put` adopts a new one, and it rebuilds the whole document anyway.
 
 **For tests and for any environment where you know the chunk size, pass `initialState: { chunkSize: N }` and skip it.** Calibration writes 4 KB, 64 KB and 512 KB probe blobs to measure read latency, which is real traffic against your bucket.
+
+## Adapters
+
+| Import | For |
+|---|---|
+| `IndexedDbStorageAdapter` from `prolly-tree-store/indexeddb` | Browsers and web workers. `new IndexedDbStorageAdapter({ database: 'my-app' })`; it owns that database. Safe across tabs. |
+| `GcsStorageAdapter` from `prolly-tree-store/gcs` | Google Cloud Storage. `new GcsStorageAdapter({ bucket })`, with a `Bucket` from `@google-cloud/storage`. |
+| `MemoryStorageAdapter` from `prolly-tree-store` | Tests. |
+
+All three support compare-and-swap and `sharedChunks`.
 
 ## Writing a StorageAdapter
 

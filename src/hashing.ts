@@ -1,8 +1,13 @@
-import { blake3 } from '@noble/hashes/blake3';
+import { blake3, blake3Words, wordsToBytes } from './blake3.js';
 import { toHash } from './types.js';
 import type { ContentHash } from './types.js';
 
 const encoder = new TextEncoder();
+
+const ENTRY_PREFIX = encoder.encode('entry:');
+/** Scratch space for one entry, starting with ENTRY_PREFIX. Reused: there is one per stored value. */
+let payload = new Uint8Array(1024);
+payload.set(ENTRY_PREFIX, 0);
 
 const HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, '0'));
 
@@ -40,19 +45,25 @@ export function chunkHashOf(bytes: Uint8Array): ContentHash {
 export function entryHashOf(
   entries: { key: string; valueMsgpack: Uint8Array }[]
 ): Uint8Array {
-  const acc = new Uint8Array(32);
-  const prefix = encoder.encode('entry:');
+  const acc = new Int32Array(8);
+  const hash = new Int32Array(8);
 
   for (const { key, valueMsgpack } of entries) {
-    const keyBytes = encoder.encode(key);
-    const payload = new Uint8Array(prefix.length + keyBytes.length + valueMsgpack.length);
-    payload.set(prefix, 0);
-    payload.set(keyBytes, prefix.length);
-    payload.set(valueMsgpack, prefix.length + keyBytes.length);
-    const h = blake3(payload);
-    for (let i = 0; i < 32; i++) acc[i] ^= h[i];
+    // A UTF-16 code unit takes at most 3 bytes in UTF-8.
+    const needed = ENTRY_PREFIX.length + key.length * 3 + valueMsgpack.length;
+    if (payload.length < needed) {
+      payload = new Uint8Array(needed * 2);
+      payload.set(ENTRY_PREFIX, 0);
+    }
+    let length = ENTRY_PREFIX.length;
+    length += encoder.encodeInto(key, payload.subarray(length)).written;
+    payload.set(valueMsgpack, length);
+    length += valueMsgpack.length;
+
+    blake3Words(payload, length, hash);
+    for (let i = 0; i < 8; i++) acc[i] ^= hash[i];
   }
-  return acc;
+  return wordsToBytes(acc);
 }
 
 /**

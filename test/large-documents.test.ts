@@ -123,6 +123,19 @@ describe('patch on a large document', () => {
 });
 
 describe('put on a large document', () => {
+  test('lets other work on the thread run while it builds', async () => {
+    const { store } = await setup(10);
+    const doc = makeDoc(40000);
+    let turns = 0;
+    const timer = setInterval(() => { turns++; }, 1);
+    const started = performance.now();
+    await store.put(A, doc);
+    const elapsed = performance.now() - started;
+    clearInterval(timer);
+    // Without pausing, the whole build is one or two turns.
+    expect(turns).toBeGreaterThan(Math.min(5, elapsed / 200));
+  });
+
   test('rewrites only what changed, without reading leaves back', async () => {
     const { adapter, store, chunks } = await setup();
     const doc = makeDoc(5000) as { items: Record<string, JSONValue> };
