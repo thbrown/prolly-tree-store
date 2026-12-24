@@ -1,4 +1,4 @@
-import type { StorageAdapter, KeyString, JSONBlob } from '../types.js';
+import type { StorageAdapter, KeyString, StoredBlob } from '../types.js';
 import { BlobNotFoundError } from '../errors.js';
 
 /**
@@ -6,27 +6,27 @@ import { BlobNotFoundError } from '../errors.js';
  * Used as the reference implementation and in all unit/integration tests.
  */
 export class MemoryStorageAdapter implements StorageAdapter {
-  private store = new Map<string, string>();
+  private store = new Map<string, StoredBlob>();
 
-  async persistBlob(key: KeyString, value: JSONBlob): Promise<void> {
-    this.store.set(key as string, value as string);
+  async persistBlob(key: KeyString, value: StoredBlob): Promise<void> {
+    this.store.set(key as string, value);
   }
 
-  async readBlob(key: KeyString): Promise<JSONBlob> {
+  async readBlob(key: KeyString): Promise<StoredBlob> {
     const value = this.store.get(key as string);
     if (value === undefined) throw new BlobNotFoundError(key);
-    return value as JSONBlob;
+    return value;
   }
 
   async deleteBlob(key: KeyString): Promise<void> {
     this.store.delete(key as string);
   }
 
-  async readBlobs(keys: KeyString[]): Promise<Map<KeyString, JSONBlob>> {
-    const result = new Map<KeyString, JSONBlob>();
+  async readBlobs(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>> {
+    const result = new Map<KeyString, StoredBlob>();
     for (const key of keys) {
       const value = this.store.get(key as string);
-      if (value !== undefined) result.set(key, value as JSONBlob);
+      if (value !== undefined) result.set(key, value);
     }
     return result;
   }

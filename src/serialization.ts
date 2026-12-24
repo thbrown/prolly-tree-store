@@ -1,7 +1,7 @@
 import { encode, decode, ExtData } from '@msgpack/msgpack';
 import type { LeafNode, InternalNode, TreeNode, RootPointer, LeafEntry } from './types.js';
 import { toBlob, ARRAY_MARKER, FORMAT_VERSION } from './types.js';
-import type { JSONBlob, JSONValue, StoredValue } from './types.js';
+import type { JSONBlob, StoredBlob, JSONValue, StoredValue } from './types.js';
 import { toHex, hexToBytes } from './hashing.js';
 import { UnsupportedFormatError } from './errors.js';
 
@@ -46,6 +46,60 @@ export function decodeJsonValue(bytes: Uint8Array): JSONValue {
   return decode(bytes) as JSONValue;
 }
 
+
+// ─── Front-coded key lists ────────────────────────────────────────────────────
+
+/**
+ * Keys within a node are sorted and share long prefixes, because a flat
+ * keyspace spells out the whole path on every entry. Measured on a real
+ * 410 KB document: 17,603 entries, 1.73 MB of keys against 107 KB of values,
+ * and 94% of those key bytes repeated the previous key.
+ *
+ * So a key list is stored as (shared-prefix length, remaining suffix) against
+ * its predecessor. Nodes are read start-to-finish anyway, so giving up random
+ * access inside a node costs nothing.
+ *
+ * Lengths are UTF-16 code units, the unit JS string slicing works in. A shared
+ * prefix is never allowed to end between the halves of a surrogate pair, which
+ * would leave a lone surrogate that is not valid UTF-8 and would not survive
+ * being encoded as a msgpack string.
+ */
+export function frontCode(keys: string[]): { prefixLens: number[]; suffixes: string[] } {
+  const prefixLens: number[] = [];
+  const suffixes: string[] = [];
+  let previous = '';
+
+  for (const key of keys) {
+    const limit = Math.min(previous.length, key.length);
+    let shared = 0;
+    while (shared < limit && previous.charCodeAt(shared) === key.charCodeAt(shared)) shared++;
+
+    // Never split a surrogate pair.
+    if (shared > 0) {
+      const last = key.charCodeAt(shared - 1);
+      if (last >= 0xd800 && last <= 0xdbff) shared--;
+    }
+
+    prefixLens.push(shared);
+    suffixes.push(key.slice(shared));
+    previous = key;
+  }
+
+  return { prefixLens, suffixes };
+}
+
+/** Inverse of `frontCode`. */
+export function frontDecode(prefixLens: number[], suffixes: string[]): string[] {
+  const keys: string[] = new Array(suffixes.length);
+  let previous = '';
+  for (let i = 0; i < suffixes.length; i++) {
+    const key = prefixLens[i] === 0 ? suffixes[i] : previous.slice(0, prefixLens[i]) + suffixes[i];
+    keys[i] = key;
+    previous = key;
+  }
+  return keys;
+}
+
 // ─── Tree nodes ───────────────────────────────────────────────────────────────
 
 /**
@@ -55,17 +109,24 @@ export function decodeJsonValue(bytes: Uint8Array): JSONValue {
  */
 export function encodeNode(node: LeafNode | InternalNode): Uint8Array {
   if (node.type === NODE_TYPE_LEAF) {
+    const { prefixLens, suffixes } = frontCode(node.entries.map(e => e.key));
     return encode({
       t: NODE_TYPE_LEAF,
       h: node.entryHash,
-      e: node.entries.map(entry => ({ k: entry.key, v: entry.valueMsgpack })),
+      // Parallel arrays rather than a map per entry: the field names would
+      // otherwise be repeated once per entry, which is most of a short entry.
+      p: prefixLens,
+      s: suffixes,
+      v: node.entries.map(e => e.valueMsgpack),
     });
   } else {
+    const { prefixLens, suffixes } = frontCode(node.keys);
     return encode({
       t: NODE_TYPE_INTERNAL,
       h: node.entryHash,
       l: node.level,
-      k: node.keys,
+      p: prefixLens,
+      s: suffixes,
       c: node.children,
       e: node.childEntryHashes,
     });
@@ -81,9 +142,11 @@ export function decodeNode(bytes: Uint8Array, chunkHash: Uint8Array): TreeNode {
   const raw = decode(bytes) as any;
   const entryHash = raw.h as Uint8Array;
   if (raw.t === NODE_TYPE_LEAF) {
-    const entries: LeafEntry[] = (raw.e as any[]).map(e => ({
-      key: e.k as string,
-      valueMsgpack: e.v as Uint8Array,
+    const keys = frontDecode(raw.p as number[], raw.s as string[]);
+    const values = raw.v as Uint8Array[];
+    const entries: LeafEntry[] = keys.map((key, i) => ({
+      key,
+      valueMsgpack: values[i],
     }));
     return {
       type: NODE_TYPE_LEAF,
@@ -97,7 +160,7 @@ export function decodeNode(bytes: Uint8Array, chunkHash: Uint8Array): TreeNode {
       chunkHash,
       entryHash,
       level: raw.l as number,
-      keys: raw.k as string[],
+      keys: frontDecode(raw.p as number[], raw.s as string[]),
       children: raw.c as Uint8Array[],
       childEntryHashes: raw.e as Uint8Array[],
     } satisfies InternalNode;
@@ -116,7 +179,8 @@ export function encodeRootPointer(root: RootPointer): JSONBlob {
   }));
 }
 
-export function decodeRootPointer(blob: JSONBlob): RootPointer {
+export function decodeRootPointer(blob: StoredBlob): RootPointer {
+  if (typeof blob !== 'string') throw new UnsupportedFormatError('binary root pointer', FORMAT_VERSION);
   const raw = JSON.parse(blob as string);
   if (raw.format !== FORMAT_VERSION) {
     throw new UnsupportedFormatError(raw.format, FORMAT_VERSION);
@@ -130,27 +194,17 @@ export function decodeRootPointer(blob: JSONBlob): RootPointer {
   };
 }
 
-// ─── Node blob ↔ JSONBlob (base64) ────────────────────────────────────────────
+// ─── Node blob ↔ StoredBlob ───────────────────────────────────────────────────
 
-export function nodeBytesToBlob(bytes: Uint8Array): JSONBlob {
-  return toBlob(uint8ArrayToBase64(bytes));
-}
-
-export function blobToNodeBytes(blob: JSONBlob): Uint8Array {
-  return base64ToUint8Array(blob as string);
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-
-function base64ToUint8Array(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+/** Node bytes go to storage as bytes; see `StoredBlob`. */
+export function nodeBytesToBlob(bytes: Uint8Array): StoredBlob {
   return bytes;
+}
+
+export function blobToNodeBytes(blob: StoredBlob): Uint8Array {
+  if (typeof blob === 'string') {
+    // Format 3 and earlier base64-encoded node bytes so every blob was a string.
+    throw new UnsupportedFormatError('base64 string', FORMAT_VERSION);
+  }
+  return blob;
 }

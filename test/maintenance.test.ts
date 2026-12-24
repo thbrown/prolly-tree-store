@@ -66,12 +66,13 @@ describe('patch re-chunking', () => {
   test('removing everything through patch leaves no stranded nodes', async () => {
     const { adapter, store } = makeStore();
     const doc: Record<string, JSONValue> = {};
-    for (let i = 0; i < 120; i++) doc[`k${String(i).padStart(4, '0')}`] = { v: i };
+    for (let i = 0; i < 400; i++) doc[`k${String(i).padStart(4, '0')}`] = { v: i };
 
     await store.put(K('d'), doc);
+    // The document has to span several chunks for this to test anything.
     expect(chunkKeys(adapter, 'd').length).toBeGreaterThan(10);
 
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 400; i++) {
       await store.patch(K('d'), patchOps([{ op: 'remove', path: `/k${String(i).padStart(4, '0')}` }]));
     }
 

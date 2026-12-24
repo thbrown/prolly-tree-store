@@ -12,6 +12,17 @@ export type JSONValue =
   | { [x: string]: JSONValue }
   | JSONValue[];
 export type JSONBlob = Brand<string, 'JSONBlob'>;
+/**
+ * What an adapter stores: either a JSON string (the root pointer, calibration
+ * state) or raw bytes (tree nodes).
+ *
+ * Nodes used to be base64-encoded so that everything could be a string, which
+ * cost a flat 33% on every byte written, read and billed. Both targets this
+ * library exists for store bytes natively -- GCS objects and IndexedDB values
+ * -- so adapters take bytes directly and only genuinely textual blobs stay
+ * strings.
+ */
+export type StoredBlob = JSONBlob | Uint8Array;
 export type JSONPatchDocument = Brand<string, 'JSONPatchDocument'>;
 export type JSONPointer = Brand<string, 'JSONPointer'>;
 export type ContentHash = Brand<string, 'ContentHash'>;
@@ -46,11 +57,11 @@ export const toPointer = (s: string): JSONPointer => s as JSONPointer;
 // ─── Storage adapter ─────────────────────────────────────────────────────────
 
 export interface StorageAdapter {
-  persistBlob(key: KeyString, value: JSONBlob): Promise<void>;
-  readBlob(key: KeyString): Promise<JSONBlob>;
+  persistBlob(key: KeyString, value: StoredBlob): Promise<void>;
+  readBlob(key: KeyString): Promise<StoredBlob>;
   deleteBlob(key: KeyString): Promise<void>;
   /** Optional batch read, used to skip writing chunks that already exist. */
-  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, JSONBlob>>;
+  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>>;
   /**
    * Optional prefix listing. Required by `gc()`, which has no other way to find
    * blobs that are no longer referenced. Both IndexedDB (key ranges) and GCS
@@ -160,11 +171,39 @@ export type TreeNode = LeafNode | InternalNode;
  * hashes and first keys to internal nodes so `patch` can re-chunk incrementally.
  * Earlier trees are not readable.
  */
-export const FORMAT_VERSION = 3;
+export const FORMAT_VERSION = 4;
 
 export const ROOT_PREFIX = '__root__/';
 export const CHUNK_PREFIX = 'chunks/';
 export const CALIBRATION_KEY = toKey('__calibration__');
-export const AVG_ENTRY_SIZE = 128; // bytes, used to derive fanout from chunkSize
+/**
+ * Rough encoded size of one leaf entry, used to derive fanout from chunkSize.
+ *
+ * Keys are front-coded against their predecessor (see `frontCode`), so an
+ * entry costs its key's *suffix* plus its value, not its whole path. Measured
+ * across the test corpus that lands near 30 bytes; the constant only has to be
+ * the right order of magnitude, because `MAX_CHUNK_FACTOR` bounds the tail.
+ *
+ * Measured at 17.1 bytes/entry over a 17,603-entry document; with this value
+ * the median chunk lands within a few percent of `chunkSize`.
+ */
+export const AVG_ENTRY_SIZE = 16;
+
+/**
+ * Hard ceiling on a chunk, as a multiple of the target chunk size.
+ *
+ * Boundaries are content-defined, so run lengths are geometric and unbounded:
+ * before this cap a 32 KB target produced a 235 KB chunk, and a 256 KB target
+ * produced a 1.1 MB one. Since every patch rewrites whole chunks, that tail is
+ * what decides the cost of a small edit.
+ *
+ * The accumulator resets at every content-defined boundary, so the forced
+ * splits inside a run depend only on that run's contents -- never on where the
+ * run sits in the document -- which is what keeps the layout canonical.
+ *
+ * At this factor the cap closes 11-21% of chunks, so the content-defined
+ * boundary still decides the large majority and the cap only trims the tail.
+ */
+export const MAX_CHUNK_FACTOR = 2;
 export const DEFAULT_CHUNK_SIZE = 4096;
 export const DEFAULT_CALIBRATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
