@@ -1,5 +1,6 @@
 export { ProllyTreeStore } from './partitioner.js';
 export type { GcOptions } from './partitioner.js';
+export type { DiffPage, DiffPageOptions } from './diff-page.js';
 export {
   BlobNotFoundError,
   PatchTestFailedError,

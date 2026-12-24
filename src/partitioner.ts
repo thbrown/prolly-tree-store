@@ -15,6 +15,8 @@ import { get as treeGet, getRootHash as treeGetRootHash } from './tree-read.js';
 import { put as treePut, remove as treeRemove, gc as treeGc } from './tree-write.js';
 import { patch as treePatch } from './tree-patch.js';
 import { diff as treeDiff } from './tree-diff.js';
+import { diffPage as treeDiffPage } from './diff-page.js';
+import type { DiffPage, DiffPageOptions } from './diff-page.js';
 import { calibrate, loadState } from './calibration.js';
 import { withSharedChunks, snapshot as treeSnapshot, gcGroup } from './shared-chunks.js';
 
@@ -179,6 +181,20 @@ export class ProllyTreeStore {
 
   async diff(keyA: KeyString, keyB: KeyString): Promise<JSONPatchDocument> {
     return this.onLiveTree(() => treeDiff(keyA, keyB, this.adapter));
+  }
+
+  /**
+   * Like `diff`, in pieces of limited size, for sending over a network.
+   *
+   * Apply the patches in order; each page's `next` is the following one's `after`.
+   * `keyA` null starts from an empty document, `{}`, so a first download and a
+   * small update work the same way.
+   *
+   * Throws `ConcurrentModificationError` if either document has changed since the
+   * first page. To avoid that, give the reader its own `snapshot` of each.
+   */
+  async diffPage(keyA: KeyString | null, keyB: KeyString, options?: DiffPageOptions): Promise<DiffPage> {
+    return this.onLiveTree(() => treeDiffPage(keyA, keyB, this.adapter, options));
   }
 
   // ── Maintenance ────────────────────────────────────────────────────────────

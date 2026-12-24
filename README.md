@@ -151,6 +151,30 @@ await store.patch(K('v1'), patch);
 await store.getRootHash(K('v1')) === await store.getRootHash(K('v2')); // true
 ```
 
+### `diffPage(keyA, keyB, options?)` → `{ patch, next }`
+
+`diff` in pieces of limited size, for sending over a network. Pass `null` as `keyA` to start from `{}`: a first download is then the same loop as any other sync, only with more pages.
+
+```ts
+let after: string | undefined;
+do {
+  const page = await server.diffPage(null, K('doc'), {
+    maxBytes: 200_000,                              // default 256 KB
+    first: [ProllyTreeStore.asPointer('/players')], // optional: send these parts first
+    after,
+  });
+  await client.patch(K('acct/ancestor'), page.patch);
+  await client.patch(K('acct/local'), page.patch);
+  after = page.next ?? undefined;
+} while (after);
+```
+
+- **Pages are even, however lumpy the document.** Large objects and arrays are split across pages. Only a single string is never split.
+- **The client can edit what it has so far.** Each page goes into both of its copies, so data that has not arrived never looks like a deletion.
+- **Nothing is remembered between calls.** `next` says where to continue and for which versions, so an interrupted download can resume. If either document has changed, it throws `ConcurrentModificationError`; give each download its own `snapshot` to avoid that.
+- `next` contains document keys. If it comes back from a client, check that the client may read the document, as for any request.
+- `first` ignores pointers to something inside an array.
+
 ### `snapshot(from, to, expectedHash?)` → `ContentHash`
 
 Makes the document at `to` identical to the one at `from`, with one small write whatever its size. Needs [`sharedChunks`](#shared-chunks), and both keys in the same group.
