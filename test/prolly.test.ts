@@ -11,6 +11,7 @@ import {
 import type { Child } from '../src/prolly.js';
 import { entryHashOf, combineEntryHashes, entryHashToContentHash } from '../src/hashing.js';
 import { encodeValue, decodeNode } from '../src/serialization.js';
+import { MAX_CHUNK_FACTOR } from '../src/types.js';
 
 describe('rollingHash', () => {
   test('same input → same output', () => {
@@ -159,22 +160,70 @@ describe('buildTree', () => {
     expect(seen.size).toBe(tree.allNodes.size);
   });
 
-  test('node sizes cluster around the target chunk size', () => {
+  test('boundaries occur at about 1/fanout on structured keys', () => {
+    // A flat keyspace spells out whole paths, so keys share long structured
+    // tails. The boundary hash has to spread those across the modulus; an
+    // unmixed djb2 found 52 boundaries here where 125 were expected, which
+    // silently made every chunk 2.4x the requested size.
+    const keys = Array.from({ length: 4000 }, (_, i) => `key-${String(i).padStart(6, '0')}`);
+    const chunkSize = 4096;
+    const fanout = fanoutFor(chunkSize);
+
+    const hits = keys.filter(k => isBoundary(k, 1, chunkSize)).length;
+    const expected = keys.length / fanout;
+
+    expect(hits).toBeGreaterThan(expected * 0.6);
+    expect(hits).toBeLessThan(expected * 1.6);
+  });
+
+  test('boundaries ignore position, so the same key always answers the same', () => {
+    const chunkSize = 4096;
+    const keys = Array.from({ length: 500 }, (_, i) => `a/b/c/${i}/_location/_x`);
+    const first = keys.map(k => isBoundary(k, 1, chunkSize));
+    const shuffled = [...keys].reverse().map(k => isBoundary(k, 1, chunkSize));
+    expect(shuffled).toEqual([...first].reverse());
+  });
+
+  test('chunk size tracks the target', () => {
+    // The ratio of chunk size to target depends on how big the entries are, so
+    // what is asserted here is that the knob works: doubling the target roughly
+    // doubles the chunks, and no chunk runs away from it.
+    const entries: [string, unknown][] = Array.from({ length: 8000 }, (_, i) =>
+      [`key-${String(i).padStart(6, '0')}`, { value: i, tag: `t${i % 97}` }]
+    );
+
+    const medianAt = (chunkSize: number) => {
+      const sizes = [...buildTree(entries as any, chunkSize).allNodes.values()]
+        .map(b => b.length)
+        .sort((a, b) => a - b);
+      return sizes[Math.floor(sizes.length / 2)];
+    };
+
+    const small = medianAt(2048);
+    const large = medianAt(8192);
+
+    // A 4x bigger target gives meaningfully bigger chunks, in the same direction
+    // and the same order of magnitude.
+    expect(large).toBeGreaterThan(small * 2);
+    expect(large).toBeLessThan(small * 8);
+    expect(small).toBeLessThan(2048 * MAX_CHUNK_FACTOR);
+    expect(large).toBeLessThan(8192 * MAX_CHUNK_FACTOR);
+  });
+
+  test('no chunk exceeds the hard size cap, whatever the entry size', () => {
+    // Entries far fatter than AVG_ENTRY_SIZE: without the cap these produced
+    // chunks many times the target, which is what makes a small patch expensive.
     const entries: [string, unknown][] = Array.from({ length: 2000 }, (_, i) =>
-      [`key-${String(i).padStart(6, '0')}`, { value: i, pad: 'x'.repeat(20) }]
+      [`key-${String(i).padStart(6, '0')}`, { value: i, pad: 'x'.repeat(200) }]
     );
     const chunkSize = 1024;
     const tree = buildTree(entries as any, chunkSize);
 
-    const sizes = [...tree.allNodes.values()].map(b => b.length).sort((a, b) => a - b);
-    const median = sizes[Math.floor(sizes.length / 2)];
-    const p95 = sizes[Math.floor(sizes.length * 0.95)];
-
-    expect(median).toBeLessThan(chunkSize);
-    expect(p95).toBeLessThan(chunkSize * 3);
-    // Boundaries are content-defined, so chunk sizes are geometrically
-    // distributed and the largest is a multiple of the target, not a hard cap.
-    expect(sizes[sizes.length - 1]).toBeLessThan(chunkSize * 10);
+    const sizes = [...tree.allNodes.values()].map(b => b.length);
+    // The cap closes a chunk after the entry that crossed it, so one entry of
+    // overshoot is expected on top of the ceiling.
+    const ceiling = chunkSize * MAX_CHUNK_FACTOR + 400;
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(ceiling);
   });
 
   test('all nodes stored in allNodes map', () => {

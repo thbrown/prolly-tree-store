@@ -8,6 +8,7 @@ import { MemoryStorageAdapter } from '../src/adapters/memory.js';
 import type { JSONValue, KeyString, JSONBlob } from '../src/types.js';
 import { decodeRootPointer } from '../src/serialization.js';
 import { toHex } from '../src/hashing.js';
+import { ConcurrentModificationError } from '../src/errors.js';
 
 const K = (s: string) => ProllyTreeStore.asKey(s);
 const patchOps = (ops: unknown[]) => JSON.stringify(ops) as never;
@@ -66,12 +67,13 @@ describe('patch re-chunking', () => {
   test('removing everything through patch leaves no stranded nodes', async () => {
     const { adapter, store } = makeStore();
     const doc: Record<string, JSONValue> = {};
-    for (let i = 0; i < 120; i++) doc[`k${String(i).padStart(4, '0')}`] = { v: i };
+    for (let i = 0; i < 400; i++) doc[`k${String(i).padStart(4, '0')}`] = { v: i };
 
     await store.put(K('d'), doc);
+    // The document has to span several chunks for this to test anything.
     expect(chunkKeys(adapter, 'd').length).toBeGreaterThan(10);
 
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 400; i++) {
       await store.patch(K('d'), patchOps([{ op: 'remove', path: `/k${String(i).padStart(4, '0')}` }]));
     }
 
@@ -275,5 +277,58 @@ describe('gc', () => {
 
     await store.put(K('d'), { a: 1 });
     await expect(store.gc(K('d'))).rejects.toThrow(/listBlobs/);
+  });
+});
+
+describe('storage failures and concurrent writers', () => {
+  const doc: Record<string, JSONValue> = {};
+  for (let i = 0; i < 400; i++) doc[`k${i}`] = i;
+
+  class FailingRoot extends MemoryStorageAdapter {
+    failing = false;
+    async readBlob(key: KeyString) {
+      if (this.failing && (key as string).startsWith('__root__/')) throw new Error('503');
+      return super.readBlob(key);
+    }
+  }
+
+  test('a failed root read never makes gc or delete treat the document as absent', async () => {
+    const adapter = new FailingRoot();
+    const store = new ProllyTreeStore({ adapter, initialState: { chunkSize: CHUNK_SIZE } });
+    await store.put(K('d'), doc);
+    const before = adapter.size;
+
+    adapter.failing = true;
+    await expect(store.gc(K('d'))).rejects.toThrow('503');
+    await expect(store.delete(K('d'))).rejects.toThrow('503');
+    adapter.failing = false;
+
+    expect(adapter.size).toBe(before);
+    expect(await store.get(K('d'))).toEqual(doc);
+  });
+
+  test('gc works through the write-retry wrapper', async () => {
+    const adapter = new MemoryStorageAdapter();
+    const store = new ProllyTreeStore({ adapter, writeRetries: 2, initialState: { chunkSize: CHUNK_SIZE } });
+    await store.put(K('d'), doc);
+    expect(await store.gc(K('d'))).toBe(0);
+  });
+
+  test('of two patches racing on one version, one commits and the other is told', async () => {
+    const { store } = makeStore({ retainStaleChunks: true });
+    await store.put(K('d'), doc);
+
+    const results = await Promise.allSettled([
+      store.patch(K('d'), patchOps([{ op: 'replace', path: '/k1', value: 'a' }])),
+      store.patch(K('d'), patchOps([{ op: 'replace', path: '/k300', value: 'b' }])),
+    ]);
+    const lost = results.filter(r => r.status === 'rejected');
+    expect(lost).toHaveLength(1);
+    expect((lost[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConcurrentModificationError);
+
+    // The loser can simply retry on top of the winner; both edits survive.
+    const [path, value] = results[0].status === 'rejected' ? ['/k1', 'a'] : ['/k300', 'b'];
+    await store.patch(K('d'), patchOps([{ op: 'replace', path, value }]));
+    expect(await store.get(K('d'))).toEqual({ ...doc, k1: 'a', k300: 'b' });
   });
 });

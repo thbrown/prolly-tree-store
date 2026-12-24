@@ -1,8 +1,11 @@
 export { ProllyTreeStore } from './partitioner.js';
+export type { GcOptions } from './partitioner.js';
+export type { DiffPage, DiffPageOptions } from './diff-page.js';
 export {
   BlobNotFoundError,
   PatchTestFailedError,
   RetryableStorageError,
+  ConcurrentModificationError,
   UnsupportedPatchOperationError,
   InvalidDocumentError,
   UnsupportedFormatError,
@@ -17,6 +20,9 @@ export type {
   JSONPointer,
   ContentHash,
   StorageAdapter,
+  StoredBlob,
+  VersionedBlob,
+  BlobVersion,
   PartitionerState,
   PartitionerOptions,
 } from './types.js';

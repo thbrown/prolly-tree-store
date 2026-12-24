@@ -9,6 +9,14 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./gcs": {
+      "import": "./dist/adapters/gcs.js",
+      "types": "./dist/adapters/gcs.d.ts"
+    },
+    "./indexeddb": {
+      "import": "./dist/adapters/indexeddb.js",
+      "types": "./dist/adapters/indexeddb.d.ts"
     }
   },
   "files": [
@@ -31,12 +39,14 @@
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.0.0",
-    "@noble/hashes": "^1.7.2",
     "fast-json-patch": "^3.1.1"
   },
   "devDependencies": {
+    "@google-cloud/storage": "^7.22.0",
+    "@noble/hashes": "^1.7.2",
     "@types/node": "^25.6.0",
     "@vitest/coverage-v8": "^4.1.4",
+    "fake-indexeddb": "^6.2.9",
     "typescript": "^5.9.3",
     "vitest": "^4.1.4"
   }

@@ -99,6 +99,7 @@ Each node carries two hashes:
 | `calibrationTtlMs` | `number` | 7 days | How long a persisted calibration result is reused |
 | `writeRetries` | `number` | `0` | Extra attempts on a failed write, for `RetryableStorageError` only |
 | `retainStaleChunks` | `boolean` | `false` | Keep chunks a `put` replaced, for `gc()` to reclaim later |
+| `sharedChunks` | `boolean` | `false` | Let related documents share chunks. See [Shared chunks](#shared-chunks) |
 | `encoder` / `decoder` | `(doc) => doc` | — | Document-level transform applied before storing / after reading |
 
 ### `put(key, value)` → `ContentHash`
@@ -150,6 +151,36 @@ await store.patch(K('v1'), patch);
 await store.getRootHash(K('v1')) === await store.getRootHash(K('v2')); // true
 ```
 
+### `diffPage(keyA, keyB, options?)` → `{ patch, next }`
+
+`diff` in pieces of limited size, for sending over a network. Pass `null` as `keyA` to start from `{}`: a first download is then the same loop as any other sync, only with more pages.
+
+```ts
+let after: string | undefined;
+do {
+  const page = await server.diffPage(null, K('doc'), {
+    maxBytes: 200_000,                              // default 256 KB
+    first: [ProllyTreeStore.asPointer('/players')], // optional: send these parts first
+    after,
+  });
+  await client.patch(K('acct/ancestor'), page.patch);
+  await client.patch(K('acct/local'), page.patch);
+  after = page.next ?? undefined;
+} while (after);
+```
+
+- **Pages are even, however lumpy the document.** Large objects and arrays are split across pages. Only a single string is never split.
+- **The client can edit what it has so far.** Each page goes into both of its copies, so data that has not arrived never looks like a deletion.
+- **Nothing is remembered between calls.** `next` says where to continue and for which versions, so an interrupted download can resume. If either document has changed, it throws `ConcurrentModificationError`; give each download its own `snapshot` to avoid that.
+- `next` contains document keys. If it comes back from a client, check that the client may read the document, as for any request.
+- `first` ignores pointers to something inside an array.
+
+### `snapshot(from, to, expectedHash?)` → `ContentHash`
+
+Makes the document at `to` identical to the one at `from`, with one small write whatever its size. Needs [`sharedChunks`](#shared-chunks), and both keys in the same group.
+
+Pass the root hash you last saw as `expectedHash` to get a `ConcurrentModificationError`, and no copy, if `from` has changed since.
+
 ### `getRootHash(key)` → `ContentHash`
 
 The chunk-size-independent `entryHash`, fetching only the root pointer blob.
@@ -170,6 +201,24 @@ Deletes chunks under `key` that the current tree no longer references, returning
 
 Two things leave chunks behind: a write interrupted before its root pointer commits, and `retainStaleChunks`.
 
+### Shared chunks
+
+Syncing usually means keeping two nearly identical documents: the current one, and the version last agreed with the other side. With `sharedChunks: true`, documents whose keys differ only after the last slash store their chunks together:
+
+```typescript
+const store = new ProllyTreeStore({ adapter, sharedChunks: true });
+
+const hash = await store.put(K('acct1/local'), doc);
+await store.snapshot(K('acct1/local'), K('acct1/ancestor'), hash); // one small write
+
+await store.gc(K('acct1/local')); // cleans up the whole acct1 group
+```
+
+- **You have to run `gc`.** `put`, `patch` and `delete` never remove chunks in this mode, because another document may be using them. `gc(key)` covers every document in the group and is safe to run while others write.
+- `gc` skips chunks written in the last hour (`graceMs`), which must be longer than your longest `put`, and waits 10 seconds (`settleMs`) to be sure nothing is in progress. If the group keeps changing it throws `ConcurrentModificationError` and deletes nothing; try again later. Run it in the background, not during a request.
+- Every store that opens these documents must set the option. Documents stored without it have to be `put` again.
+- The adapter must implement `listBlobs`, `readBlobVersioned`, `persistBlobIf`, `listBlobVersions` and `deleteBlobIf`. The [included adapters](#adapters) do.
+
 ### `calibrate()` → `PartitionerState`
 
 Measures adapter latency and derives a `chunkSize`, then persists the result so later instances reuse it. Runs lazily on the first `put` or `patch`; `get`, `getRootHash` and `diff` never trigger it.
@@ -178,26 +227,46 @@ A changed `chunkSize` never invalidates stored data — `get`, `diff` and `getRo
 
 **For tests and for any environment where you know the chunk size, pass `initialState: { chunkSize: N }` and skip it.** Calibration writes 4 KB, 64 KB and 512 KB probe blobs to measure read latency, which is real traffic against your bucket.
 
+## Adapters
+
+| Import | For |
+|---|---|
+| `IndexedDbStorageAdapter` from `prolly-tree-store/indexeddb` | Browsers and web workers. `new IndexedDbStorageAdapter({ database: 'my-app' })`; it owns that database. Safe across tabs. |
+| `GcsStorageAdapter` from `prolly-tree-store/gcs` | Google Cloud Storage. `new GcsStorageAdapter({ bucket })`, with a `Bucket` from `@google-cloud/storage`. |
+| `MemoryStorageAdapter` from `prolly-tree-store` | Tests. |
+
+All three support compare-and-swap and `sharedChunks`.
+
 ## Writing a StorageAdapter
 
 ```typescript
+type StoredBlob = JSONBlob | Uint8Array;
+
 interface StorageAdapter {
-  persistBlob(key: KeyString, value: JSONBlob): Promise<void>;
-  readBlob(key: KeyString): Promise<JSONBlob>;      // throw BlobNotFoundError if missing
+  persistBlob(key: KeyString, value: StoredBlob): Promise<void>;
+  readBlob(key: KeyString): Promise<StoredBlob>;    // throw BlobNotFoundError if missing
   deleteBlob(key: KeyString): Promise<void>;
-  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, JSONBlob>>; // batch read
-  listBlobs?(prefix: string): Promise<KeyString[]>;                 // required by gc()
+  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>>; // batch read
+  listBlobs?(prefix: string): Promise<KeyString[]>;                   // required by gc()
+
+  // Compare-and-swap for root pointers. Implement both or neither.
+  readBlobVersioned?(key: KeyString): Promise<{ value: StoredBlob; version: string }>;
+  persistBlobIf?(key: KeyString, value: StoredBlob, expectedVersion: string | null): Promise<void>;
+
+  // Also required by sharedChunks.
+  listBlobVersions?(prefix: string): Promise<Array<{ key: KeyString; version: string; updatedAt: number }>>;
+  deleteBlobIf?(key: KeyString, expectedVersion: string): Promise<boolean>; // false if it had changed
 }
 ```
 
-Values are opaque strings. Keys look like:
+Keys look like:
 
-- `__root__/{documentKey}` — the root pointer, one small JSON blob per document
-- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, base64-encoded msgpack, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters
+- `__root__/{documentKey}` — the root pointer, one small JSON string per document
+- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, as msgpack bytes, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters (`shared/{group}/…` with `sharedChunks`)
 
-Chunk keys are **namespaced per document**. That is what makes `delete` and `gc` safe without reference counting: no other document can point at these chunks. The cost is that two documents holding identical content store it twice — there is no cross-document sharing.
+By default chunk keys are **namespaced per document**. That is what makes `delete` and `gc` safe without reference counting: no other document can point at these chunks. The cost is that two documents holding identical content store it twice; `sharedChunks` trades that for a `gc` you have to run.
 
-Because chunk keys are content-addressed, `persistBlob` is idempotent and safe to race. Root pointer writes are last-writer-wins; use a conditional write on `__root__/` keys if you need better.
+Because chunk keys are content-addressed, `persistBlob` is idempotent and safe to race. Root pointer writes are last-writer-wins unless the adapter implements the compare-and-swap pair, in which case the losing writer gets a `ConcurrentModificationError` and should re-read and retry.
 
 ### Retryable vs fatal errors
 
@@ -243,7 +312,7 @@ class MyAdapter implements StorageAdapter {
 
 **Boundaries.** Leaves close at content-defined boundaries: `rollingHash(key) mod fanout`, where `fanout = chunkSize / AVG_ENTRY_SIZE`. Because boundaries depend only on keys, updating a value never changes the tree's shape. Each level above groups on the *last* key of each child — the key that closed it — against a larger modulus, so the levels compose and the tree keeps a real branching factor.
 
-**Chunk layout drift.** `patch` re-chunks the nodes it rewrites, so leaves split as they grow and emptied ones are dropped. Splitting is local; *merging* an undersized node would need its neighbour, which lives outside the node being rewritten. So a heavily patched document can end up with a different chunk layout from a fresh `put` of the same content. It costs nothing in correctness — `entryHash` ignores layout, so hashes still agree and `diff` still returns `'[]'` for equal content — but where layouts differ, `diff` falls back to comparing entries directly instead of pruning by hash. `compact(key)` restores the canonical layout.
+**Chunk layout drift.** `patch` re-chunks the nodes it rewrites, so leaves split as they grow and emptied ones are dropped. Splitting is local; *merging* an undersized node would need its neighbour, which lives outside the node being rewritten. So a heavily patched document can end up with a different chunk layout from a fresh `put` of the same content. It costs nothing in correctness — `entryHash` ignores layout, so hashes still agree and `diff` still returns `'[]'` for equal content — but chunks that differ only in layout can't be skipped by hash, so `diff` has to read them. `compact(key)` restores the canonical layout.
 
 **Concurrency.** Chunk writes race safely. A `put` deletes the previous version's chunks as soon as the new root pointer commits, which can strand a reader midway through the old tree; `retainStaleChunks` defers that, and `gc` reclaims later.
 

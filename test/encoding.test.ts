@@ -1,8 +1,10 @@
 import { describe, test, expect } from 'vitest';
+import type { JSONValue } from '../src/types.js';
 import {
   pointerSegments,
   treeKeyToPointer,
   flattenDocument,
+  flattenEntries,
   unflattenEntries,
   padIndex,
   isPaddedIndex,
@@ -27,7 +29,7 @@ describe('pointerSegments', () => {
   });
 
   test('root pointer has no segments', () => {
-    expect(pointerSegments('/')).toEqual([]);
+    expect(pointerSegments('/')).toEqual([escapeSegment('')]); // the member named ""
   });
 
   test('single segment', () => {
@@ -228,5 +230,17 @@ describe('unflattenEntries roundtrip', () => {
 
   test('no entries is an empty object', () => {
     expect(unflattenEntries([])).toEqual({});
+  });
+});
+
+describe('flattenEntries', () => {
+  test('yields keys in tree order, whatever order members were written in', () => {
+    const doc: JSONValue = {
+      b: [1, { z: 1, a: [] }, {}], 'a!': 1, a: { x: 1 }, 'a/b': 2, 'a~b': 3, a0: 4, 'é': 5, '😀': 6, 10: 8, 9: 9,
+    };
+    const keys = [...flattenEntries(doc)].map(([key]) => key);
+    expect(keys).toHaveLength(14);
+    expect(keys).toEqual([...keys].sort());
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });

@@ -26,6 +26,20 @@ export class RetryableStorageError extends Error {
   }
 }
 
+/**
+ * Thrown when another writer committed a new version of a document after this
+ * operation read it. Nothing was committed; re-read and try again.
+ */
+export class ConcurrentModificationError extends Error {
+  readonly key: KeyString;
+
+  constructor(key: KeyString) {
+    super(`Concurrent modification of ${key}`);
+    this.name = 'ConcurrentModificationError';
+    this.key = key;
+  }
+}
+
 export class PatchTestFailedError extends Error {
   readonly pointer: JSONPointer;
   readonly expected: JSONValue;
