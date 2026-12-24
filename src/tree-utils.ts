@@ -57,8 +57,11 @@ export async function commitRoot(
  * caching them for the duration of one operation is always safe, and it turns
  * repeated walks into one read per node. Callers must not mutate what they get
  * back; the read paths all copy before changing anything.
+ *
+ * Holds promises rather than nodes so that concurrent walks reaching the same
+ * node share one read instead of each issuing their own.
  */
-export type NodeCache = Map<string, TreeNode>;
+export type NodeCache = Map<string, Promise<TreeNode>>;
 
 export const newNodeCache = (): NodeCache => new Map();
 
@@ -68,14 +71,12 @@ export async function fetchNode(
   adapter: StorageAdapter,
   cache?: NodeCache
 ): Promise<TreeNode> {
-  const hex = cache ? toHex(chunkHashBytes) : '';
-  if (cache) {
-    const hit = cache.get(hex);
-    if (hit) return hit;
-  }
+  const read = async () =>
+    decodeNode(blobToNodeBytes(await adapter.readBlob(chunkKey(docKey, chunkHashBytes))), chunkHashBytes);
+  if (!cache) return read();
 
-  const blob = await adapter.readBlob(chunkKey(docKey, chunkHashBytes));
-  const node = decodeNode(blobToNodeBytes(blob), chunkHashBytes);
-  if (cache) cache.set(hex, node);
+  const hex = toHex(chunkHashBytes);
+  let node = cache.get(hex);
+  if (!node) cache.set(hex, (node = read()));
   return node;
 }

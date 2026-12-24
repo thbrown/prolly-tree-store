@@ -25,25 +25,13 @@ import type { Child, BuiltNode } from './prolly.js';
 import * as jsonpatch from 'fast-json-patch';
 import { chunkKey, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
-import { treeReader } from './prefix-scan.js';
+import { treeReader, childIndexForKey } from './prefix-scan.js';
+import type { EntryReader } from './prefix-scan.js';
+import { ancestorPrefixes, isIndexSegment, padIndex, pointerSegments } from './encoding.js';
 import { PendingState, applyOps } from './patch-overlay.js';
 import type { KeyMutation } from './patch-overlay.js';
 
 // ─── Routing mutations to children ────────────────────────────────────────────
-
-/**
- * Index of the child covering `key`.
- *
- * `keys[i]` is the last key child `i` holds, so the first child whose last key
- * is not below `key` owns it. A key past the final child's range belongs to that
- * child, which is where an append lands.
- */
-function childIndexForKey(node: InternalNode, key: string): number {
-  for (let i = 0; i < node.keys.length; i++) {
-    if (key <= node.keys[i]) return i;
-  }
-  return node.keys.length - 1;
-}
 
 function distributeToChildren(
   node: InternalNode,
@@ -220,6 +208,40 @@ function buildNewRoot(
   return children[0];
 }
 
+// ─── Prefetching ──────────────────────────────────────────────────────────────
+
+/**
+ * Read, in parallel, the nodes that planning `ops` is about to need.
+ *
+ * Planning is sequential by nature: each op sees the ones before it, and each
+ * looks up its ancestors one at a time. Against remote storage that makes every
+ * lookup a round trip. Which keys will be looked up is mostly known from the
+ * paths alone, so loading them into the cache first costs one round trip per
+ * tree level however many ops there are.
+ *
+ * Purely an optimisation: planning still reads whatever this missed. Whether a
+ * numeric segment is an array index is not known yet, so both readings are tried.
+ */
+async function prefetch(ops: readonly jsonpatch.Operation[], reader: EntryReader): Promise<void> {
+  const targets = new Set<string>();
+  for (const op of ops) {
+    const { path, from } = (op ?? {}) as { path?: unknown; from?: unknown };
+    for (const pointer of [path, from]) {
+      if (typeof pointer !== 'string' || pointer === '') continue;
+      const segments = pointerSegments(pointer);
+      targets.add(segments.join('\x00'));
+      targets.add(segments.map(s => (isIndexSegment(s) ? padIndex(Number(s)) : s)).join('\x00'));
+    }
+  }
+
+  const ancestors = new Set([...targets].flatMap(ancestorPrefixes));
+  await Promise.all([
+    // Every op reads or replaces whatever is stored at its target.
+    ...[...targets].map(key => reader.scanPrefix(key)),
+    ...[...ancestors].map(key => reader.getEntry(key)),
+  ]);
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -248,7 +270,9 @@ export async function patch(
   if (ops.length === 0) return entryHashToContentHash(rootPtr.entryHash);
 
   const cache = newNodeCache();
-  const state = new PendingState(treeReader(rootPtr.chunkHash, key, adapter, cache));
+  const reader = treeReader(rootPtr.chunkHash, key, adapter, cache);
+  await prefetch(ops, reader);
+  const state = new PendingState(reader);
   await applyOps(ops, state);
 
   const mutations: KeyMutation[] = state.toMutations();
