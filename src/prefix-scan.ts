@@ -22,8 +22,8 @@ export interface EntryReader {
   getEntry(key: string): Promise<LeafEntry | null>;
   /** Every entry at or beneath `prefix`. `''` returns the whole document. */
   scanPrefix(prefix: string): Promise<LeafEntry[]>;
-  /** Whether any entry exists at or beneath `prefix`. */
-  existsPrefix(prefix: string): Promise<boolean>;
+  /** Whether any entry `ignore` does not reject exists at or beneath `prefix`. */
+  existsPrefix(prefix: string, ignore?: (key: string) => boolean): Promise<boolean>;
 }
 
 /**
@@ -51,12 +51,22 @@ function childRange(node: InternalNode, i: number): [string | null, string] {
   return [i === 0 ? null : node.keys[i - 1], node.keys[i]];
 }
 
-/** Index of the single child whose range contains `key`. */
-function childIndexForKey(node: InternalNode, key: string): number {
-  for (let i = 0; i < node.keys.length; i++) {
-    if (key <= node.keys[i]) return i;
+/**
+ * Index of the child covering `key`.
+ *
+ * `keys[i]` is the last key child `i` holds, so the first child whose last key
+ * is not below `key` owns it. A key past the final child's range belongs to that
+ * child, which is where an append lands.
+ */
+export function childIndexForKey(node: InternalNode, key: string): number {
+  let lo = 0;
+  let hi = node.keys.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key <= node.keys[mid]) hi = mid;
+    else lo = mid + 1;
   }
-  return node.keys.length - 1;
+  return lo;
 }
 
 /** Every entry at or beneath `prefix`, in no particular order. */
@@ -109,23 +119,23 @@ export async function getEntry(
 /**
  * Whether any entry exists at or beneath `prefix`, stopping at the first hit.
  *
- * With `strict`, the entry at exactly `prefix` does not count — the question
- * becomes whether the key has descendants, which is how a container is told
- * apart from a leaf value.
+ * Entries whose key `ignore` accepts do not count. Ignoring `prefix` itself asks
+ * whether the key has descendants, which is how a container is told apart from a
+ * leaf value.
  */
 export async function existsPrefix(
   rootHash: Uint8Array,
   prefix: string,
   docKey: KeyString,
   adapter: StorageAdapter,
-  strict = false,
+  ignore?: (key: string) => boolean,
   cache?: NodeCache
 ): Promise<boolean> {
   const node = await fetchNode(rootHash, docKey, adapter, cache);
 
   if (node.type === 0x02) {
     return (node as LeafNode).entries.some(
-      e => isUnderPrefix(e.key, prefix) && !(strict && e.key === prefix)
+      e => isUnderPrefix(e.key, prefix) && !ignore?.(e.key)
     );
   }
 
@@ -133,7 +143,7 @@ export async function existsPrefix(
   for (let i = 0; i < internal.children.length; i++) {
     const [previousLast, last] = childRange(internal, i);
     if (!childOverlapsPrefix(previousLast, last, prefix)) continue;
-    if (await existsPrefix(internal.children[i], prefix, docKey, adapter, strict, cache)) return true;
+    if (await existsPrefix(internal.children[i], prefix, docKey, adapter, ignore, cache)) return true;
   }
   return false;
 }
@@ -158,7 +168,7 @@ export async function kindOf(
 ): Promise<ValueKind> {
   const [entry, hasDescendants] = await Promise.all([
     getEntry(rootHash, key, docKey, adapter, cache),
-    existsPrefix(rootHash, key, docKey, adapter, true, cache),
+    existsPrefix(rootHash, key, docKey, adapter, k => k === key, cache),
   ]);
 
   if (entry === null) return hasDescendants ? 'object' : 'absent';
@@ -176,6 +186,7 @@ export function treeReader(
   return {
     getEntry: key => getEntry(rootHash, key, docKey, adapter, cache),
     scanPrefix: prefix => scanPrefix(rootHash, prefix, docKey, adapter, cache),
-    existsPrefix: prefix => existsPrefix(rootHash, prefix, docKey, adapter, false, cache),
+    existsPrefix: (prefix, ignore) =>
+      existsPrefix(rootHash, prefix, docKey, adapter, ignore, cache),
   };
 }

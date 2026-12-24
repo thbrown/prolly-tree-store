@@ -1,4 +1,4 @@
-import { encode, decode, ExtData } from '@msgpack/msgpack';
+import { Encoder, decode, ExtData } from '@msgpack/msgpack';
 import type { LeafNode, InternalNode, TreeNode, RootPointer, LeafEntry } from './types.js';
 import { toBlob, ARRAY_MARKER, FORMAT_VERSION } from './types.js';
 import type { JSONBlob, StoredBlob, JSONValue, StoredValue } from './types.js';
@@ -7,6 +7,17 @@ import { UnsupportedFormatError } from './errors.js';
 
 const NODE_TYPE_LEAF = 0x02;
 const NODE_TYPE_INTERNAL = 0x01;
+
+/**
+ * Encode to a buffer of exactly the encoded size.
+ *
+ * msgpack's own `encode` returns a view into a scratch buffer of at least 2 KB,
+ * which then lives as long as the view: 2 KB per leaf value while building a
+ * tree. Structured clone copies the whole buffer behind a view too, so IndexedDB
+ * would store the slack.
+ */
+const encoder = new Encoder();
+const encode = (value: unknown): Uint8Array => encoder.encode(value);
 
 // ─── Stored value ↔ MessagePack ───────────────────────────────────────────────
 
@@ -18,8 +29,8 @@ const NODE_TYPE_INTERNAL = 0x01;
 const ARRAY_MARKER_EXT_TYPE = 0x01;
 
 /** Encoded form of ARRAY_MARKER: the 3 bytes [0xc7, 0x00, 0x01]. */
-export const ARRAY_MARKER_MSGPACK: Uint8Array = new Uint8Array(
-  encode(new ExtData(ARRAY_MARKER_EXT_TYPE, new Uint8Array(0)))
+export const ARRAY_MARKER_MSGPACK: Uint8Array = encode(
+  new ExtData(ARRAY_MARKER_EXT_TYPE, new Uint8Array(0))
 );
 
 /** True if `bytes` is the encoded array marker. Compares bytes; no decode. */

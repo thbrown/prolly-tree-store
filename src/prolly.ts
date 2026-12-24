@@ -123,10 +123,17 @@ function keyCost(previous: string, key: string): number {
  * in, and the layout stays a pure function of the entries.
  */
 export function groupLeafEntries(
-  entries: LeafEntry[],
+  entries: Iterable<LeafEntry>,
   chunkSize: number
 ): LeafEntry[][] {
-  const groups: LeafEntry[][] = [];
+  return [...leafGroups(entries, chunkSize)];
+}
+
+/** `groupLeafEntries`, holding only the group being filled. */
+function* leafGroups(
+  entries: Iterable<LeafEntry>,
+  chunkSize: number
+): Generator<LeafEntry[], void, undefined> {
   const maxBytes = MAX_CHUNK_FACTOR * chunkSize;
   let current: LeafEntry[] = [];
   let bytes = 0;
@@ -138,15 +145,14 @@ export function groupLeafEntries(
     previousKey = entry.key;
 
     if (isBoundary(entry.key, 1, chunkSize) || bytes >= maxBytes) {
-      groups.push(current);
+      yield current;
       current = [];
       bytes = 0;
       previousKey = '';
     }
   }
 
-  if (current.length > 0) groups.push(current);
-  return groups;
+  if (current.length > 0) yield current;
 }
 
 /**
@@ -268,37 +274,58 @@ export interface BuiltTree {
 }
 
 /**
- * Build a complete Prolly tree from sorted (key, value) entries.
+ * Build a complete Prolly tree from `(key, value)` entries in key order,
+ * yielding each node as it is finished and the root last.
  *
  * This defines the canonical layout for a given set of entries and chunk size;
  * `compact()` restores a patched document to exactly this shape.
+ *
+ * Only hashes and last keys are kept once a node has been yielded, so memory
+ * stays a small fraction of the document as long as the caller lets go of the
+ * nodes too.
  */
+export function* buildNodes(
+  entries: Iterable<[string, StoredValue]>,
+  chunkSize: number
+): Generator<BuiltNode, void, undefined> {
+  function* encoded(): Generator<LeafEntry, void, undefined> {
+    for (const [key, value] of entries) yield { key, valueMsgpack: encodeValue(value) };
+  }
+
+  let children: Child[] = [];
+  for (const group of leafGroups(encoded(), chunkSize)) {
+    const leaf = makeLeaf(group);
+    children.push(leaf.child);
+    yield leaf;
+  }
+
+  // An empty document is a single empty leaf.
+  if (children.length === 0) yield makeLeaf([]);
+
+  // Each pass closes a group on at most every second child, so the level always
+  // shrinks and the loop terminates.
+  for (let level = 1; children.length > 1; level++) {
+    const parents: Child[] = [];
+    for (const group of groupChildren(children, level, chunkSize)) {
+      const parent = makeInternal(group, level);
+      parents.push(parent.child);
+      yield parent;
+    }
+    children = parents;
+  }
+}
+
+/** Build a whole tree in memory. Entries may be in any order. */
 export function buildTree(
   entries: [string, StoredValue][],
   chunkSize: number
 ): BuiltTree {
-  const allNodes = new Map<string, Uint8Array>();
   const sorted = [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-
-  const leafEntries = sorted.map(
-    ([key, value]) => ({ key, valueMsgpack: encodeValue(value) })
-  );
-
-  // An empty document is a single empty leaf.
-  const groups = leafEntries.length === 0 ? [[]] : groupLeafEntries(leafEntries, chunkSize);
-  let builtLevel = groups.map(group => makeLeaf(group));
-  for (const built of builtLevel) allNodes.set(toHex(built.child.chunkHash), built.bytes);
-
-  // Each pass closes a group on at most every second child, so the level always
-  // shrinks and the loop terminates.
-  let level = 1;
-  while (builtLevel.length > 1) {
-    const parents = groupChildren(builtLevel.map(b => b.child), level, chunkSize);
-    builtLevel = parents.map(group => makeInternal(group, level));
-    for (const built of builtLevel) allNodes.set(toHex(built.child.chunkHash), built.bytes);
-    level++;
+  const allNodes = new Map<string, Uint8Array>();
+  let root!: BuiltNode;
+  for (const built of buildNodes(sorted, chunkSize)) {
+    allNodes.set(toHex(built.child.chunkHash), built.bytes);
+    root = built;
   }
-
-  const root = builtLevel[0];
   return { root: root.node, rootBytes: root.bytes, allNodes };
 }

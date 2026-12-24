@@ -1,4 +1,5 @@
 export { ProllyTreeStore } from './partitioner.js';
+export type { GcOptions } from './partitioner.js';
 export {
   BlobNotFoundError,
   PatchTestFailedError,
@@ -20,6 +21,7 @@ export type {
   StorageAdapter,
   StoredBlob,
   VersionedBlob,
+  BlobVersion,
   PartitionerState,
   PartitionerOptions,
 } from './types.js';

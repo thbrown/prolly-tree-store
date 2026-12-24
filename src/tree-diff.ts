@@ -9,39 +9,17 @@ import type {
 } from './types.js';
 import { toPatch } from './types.js';
 import { decodeRootPointer, decodeValue } from './serialization.js';
-import { unflattenEntries, treeKeyToPointer, isUnderPrefix, relativeKey } from './encoding.js';
+import { ancestorPrefixes, unflattenEntries, treeKeyToPointer, isUnderPrefix, relativeKey } from './encoding.js';
 import * as jsonpatch from 'fast-json-patch';
-import { rootKey, fetchNode, newNodeCache } from './tree-utils.js';
+import { rootKey, fetchNode, newNodeCache, toHex } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
-import { existsPrefix, kindOf } from './prefix-scan.js';
+import { existsPrefix, getEntry, kindOf } from './prefix-scan.js';
 import { readSubtree } from './tree-read.js';
 
 function arraysEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
-
-// ─── Entry collection helpers ────────────────────────────────────────────────
-
-async function collectAllLeafEntries(
-  chunkHashBytes: Uint8Array,
-  docKey: KeyString,
-  adapter: StorageAdapter,
-  cache: NodeCache
-): Promise<Map<string, Uint8Array>> {
-  const node = await fetchNode(chunkHashBytes, docKey, adapter, cache);
-  if (node.type === 0x02) {
-    const leaf = node as LeafNode;
-    return new Map(leaf.entries.map(e => [e.key, e.valueMsgpack]));
-  }
-  const internal = node as InternalNode;
-  const childMaps = await Promise.all(
-    internal.children.map(ch => collectAllLeafEntries(ch, docKey, adapter, cache))
-  );
-  const result = new Map<string, Uint8Array>();
-  for (const m of childMaps) for (const [k, v] of m) result.set(k, v);
-  return result;
 }
 
 // ─── Entry-level change collection ───────────────────────────────────────────
@@ -62,59 +40,75 @@ interface EntryChanges {
   modified: Map<string, StoredValue>;
 }
 
+/** A subtree not yet known to be shared by both documents. Leaves are level 0. */
+interface Subtree {
+  hash: Uint8Array;
+  hex: string;
+  level: number;
+}
+
 /**
- * Walk both trees in lockstep using chunkHash pruning.
- * Uses `keyA` to fetch nodes from tree A and `keyB` for tree B.
+ * Collect the entries that differ between two trees, reading only the subtrees
+ * they do not share.
+ *
+ * Both trees are opened one level at a time, dropping every subtree that turns
+ * up on both sides. Equal hashes mean equal entries, wherever each subtree sits
+ * under its own parent, so nothing has to line up: a chunk that split, or a tree
+ * that gained a level, costs only the nodes that actually changed.
+ *
+ * Always opening the taller side first keeps the two frontiers at the same
+ * level, which is where shared subtrees can be recognised. Each level is one
+ * round of parallel reads.
  */
 async function walkChanges(
-  hashA: Uint8Array,
-  hashB: Uint8Array,
+  rootA: Uint8Array,
+  rootB: Uint8Array,
   keyA: KeyString,
   keyB: KeyString,
   adapter: StorageAdapter,
   result: EntryChanges,
   caches: DiffCaches
 ): Promise<void> {
-  if (arraysEqual(hashA, hashB)) return;
+  const top = async (hash: Uint8Array, key: KeyString, cache: NodeCache): Promise<Subtree[]> => {
+    const node = await fetchNode(hash, key, adapter, cache);
+    return [{ hash, hex: toHex(hash), level: node.type === 0x01 ? node.level : 0 }];
+  };
+  const open = async (subtrees: Subtree[], level: number, key: KeyString, cache: NodeCache) =>
+    (await Promise.all(subtrees.map(async subtree => {
+      if (subtree.level < level) return [subtree];
+      const node = await fetchNode(subtree.hash, key, adapter, cache) as InternalNode;
+      return node.children.map(hash => ({ hash, hex: toHex(hash), level: level - 1 }));
+    }))).flat();
 
-  const [nodeA, nodeB] = await Promise.all([
-    fetchNode(hashA, keyA, adapter, caches.a),
-    fetchNode(hashB, keyB, adapter, caches.b),
-  ]);
+  let [a, b] = await Promise.all([top(rootA, keyA, caches.a), top(rootB, keyB, caches.b)]);
 
-  if (nodeA.type === 0x02 && nodeB.type === 0x02) {
-    diffLeafNodes(nodeA as LeafNode, nodeB as LeafNode, result);
-    return;
+  for (;;) {
+    const inA = new Set(a.map(s => s.hex));
+    const shared = new Set(b.map(s => s.hex).filter(hex => inA.has(hex)));
+    a = a.filter(s => !shared.has(s.hex));
+    b = b.filter(s => !shared.has(s.hex));
+
+    const level = [...a, ...b].reduce((max, s) => Math.max(max, s.level), 0);
+    if (level === 0) break;
+    [a, b] = await Promise.all([
+      open(a, level, keyA, caches.a),
+      open(b, level, keyB, caches.b),
+    ]);
   }
 
-  if (nodeA.type === 0x01 && nodeB.type === 0x01) {
-    await diffInternalNodes(nodeA as InternalNode, nodeB as InternalNode, keyA, keyB, adapter, result, caches);
-    return;
-  }
-
-  // Mixed levels — collect everything from both sides
+  const entriesOf = async (leaves: Subtree[], key: KeyString, cache: NodeCache) => {
+    const nodes = await Promise.all(leaves.map(leaf => fetchNode(leaf.hash, key, adapter, cache)));
+    const entries = new Map<string, Uint8Array>();
+    for (const node of nodes) {
+      for (const e of (node as LeafNode).entries) entries.set(e.key, e.valueMsgpack);
+    }
+    return entries;
+  };
   const [entriesA, entriesB] = await Promise.all([
-    collectAllLeafEntries(hashA, keyA, adapter, caches.a),
-    collectAllLeafEntries(hashB, keyB, adapter, caches.b),
+    entriesOf(a, keyA, caches.a),
+    entriesOf(b, keyB, caches.b),
   ]);
   mergeEntryMaps(entriesA, entriesB, result);
-}
-
-function diffLeafNodes(leafA: LeafNode, leafB: LeafNode, result: EntryChanges): void {
-  const mapA = new Map(leafA.entries.map(e => [e.key, e.valueMsgpack]));
-  const mapB = new Map(leafB.entries.map(e => [e.key, e.valueMsgpack]));
-
-  for (const [key, vbytes] of mapB) {
-    const abytes = mapA.get(key);
-    if (!abytes) {
-      result.added.set(key, decodeValue(vbytes));
-    } else if (!arraysEqual(abytes, vbytes)) {
-      result.modified.set(key, decodeValue(vbytes));
-    }
-  }
-  for (const key of mapA.keys()) {
-    if (!mapB.has(key)) result.removed.add(key);
-  }
 }
 
 function mergeEntryMaps(
@@ -132,43 +126,6 @@ function mergeEntryMaps(
   }
   for (const key of entriesA.keys()) {
     if (!entriesB.has(key)) result.removed.add(key);
-  }
-}
-
-/**
- * Compare two internal nodes' children, recursing only into changed pairs.
- *
- * When separator keys match exactly, children align 1-1 — O(changed nodes).
- * When they differ (different tree structures), falls back to full entry
- * collection — O(n) but always correct.
- */
-async function diffInternalNodes(
-  nodeA: InternalNode,
-  nodeB: InternalNode,
-  keyA: KeyString,
-  keyB: KeyString,
-  adapter: StorageAdapter,
-  result: EntryChanges,
-  caches: DiffCaches
-): Promise<void> {
-  const sameStructure =
-    nodeA.keys.length === nodeB.keys.length &&
-    nodeA.keys.every((k, i) => k === nodeB.keys[i]);
-
-  if (sameStructure) {
-    const tasks: Promise<void>[] = [];
-    for (let i = 0; i < nodeA.children.length; i++) {
-      if (!arraysEqual(nodeA.children[i], nodeB.children[i])) {
-        tasks.push(walkChanges(nodeA.children[i], nodeB.children[i], keyA, keyB, adapter, result, caches));
-      }
-    }
-    await Promise.all(tasks);
-  } else {
-    const [entriesA, entriesB] = await Promise.all([
-      collectAllLeafEntries(nodeA.chunkHash, keyA, adapter, caches.a),
-      collectAllLeafEntries(nodeB.chunkHash, keyB, adapter, caches.b),
-    ]);
-    mergeEntryMaps(entriesA, entriesB, result);
   }
 }
 
@@ -195,6 +152,15 @@ async function findKindChangeRoots(
     ...changes.removed,
     ...changes.modified.keys(),
   ]);
+
+  // Everything below asks about these paths one at a time; read them in parallel
+  // first so the answers come from the cache.
+  const paths = new Set([...changedKeys].flatMap(key => [...ancestorPrefixes(key), key]));
+  paths.delete('');
+  await Promise.all([...paths].flatMap(path => [
+    getEntry(rootAHash, path, keyA, adapter, caches.a),
+    getEntry(rootBHash, path, keyB, adapter, caches.b),
+  ]));
 
   const roots: string[] = [];
   const settled = new Map<string, boolean>();
@@ -271,7 +237,7 @@ async function changesToOps(
 
     for (let depth = 1; depth < segments.length; depth++) {
       const prefix = segments.slice(0, depth).join('\x00');
-      if (!(await existsPrefix(rootBHash, prefix, keyB, adapter, false, caches.b))) {
+      if (!(await existsPrefix(rootBHash, prefix, keyB, adapter, undefined, caches.b))) {
         removeAt = prefix;
         break;
       }
@@ -287,8 +253,9 @@ async function changesToOps(
 
   // ── Adds ───────────────────────────────────────────────────────────────────
   const coveredAdds = new Set<string>();
+  const added = [...changes.added].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
-  for (const key of [...changes.added.keys()].sort()) {
+  for (const [i, [key]] of added.entries()) {
     if (suppressed(key) || isCovered(key, coveredAdds)) continue;
 
     // Roll the add up to the outermost ancestor that does not exist in A, so a
@@ -298,7 +265,7 @@ async function changesToOps(
 
     for (let depth = 1; depth < segments.length; depth++) {
       const prefix = segments.slice(0, depth).join('\x00');
-      if (!(await existsPrefix(rootAHash, prefix, keyA, adapter, false, caches.a))) {
+      if (!(await existsPrefix(rootAHash, prefix, keyA, adapter, undefined, caches.a))) {
         addAt = prefix;
         break;
       }
@@ -307,10 +274,11 @@ async function changesToOps(
     // Always rebuild the value from every added entry at or beneath `addAt`,
     // including any array marker. Taking the entry's own value instead would
     // emit the marker as the value whenever the added thing is an array.
-    const subEntries = [...changes.added.entries()]
-      .filter(([k]) => isUnderPrefix(k, addAt))
-      .map(([k, v]) => [relativeKey(k, addAt), v] as [string, StoredValue])
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    // Those entries are contiguous in key order, and this is the first of them.
+    const subEntries: [string, StoredValue][] = [];
+    for (let n = i; n < added.length && isUnderPrefix(added[n][0], addAt); n++) {
+      subEntries.push([relativeKey(added[n][0], addAt), added[n][1]]);
+    }
     const addValue = unflattenEntries(subEntries);
 
     const pointer = treeKeyToPointer(addAt) as string;

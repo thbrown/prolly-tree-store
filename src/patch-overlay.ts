@@ -59,9 +59,12 @@ export class PendingState implements EntryReader {
   }
 
   async existsPrefix(prefix: string): Promise<boolean> {
-    // Cannot delegate to the base reader's early exit: the overlay may have
-    // deleted everything it would find, or added something it would not.
-    return (await this.scanPrefix(prefix)).length > 0;
+    for (const [key, value] of this.overlay) {
+      if (value !== DELETED && isUnderPrefix(key, prefix)) return true;
+    }
+    // Stops at the first surviving entry: scanning instead would read the whole
+    // container, which for a top-level member is most of the document.
+    return this.base.existsPrefix(prefix, key => this.overlay.get(key) === DELETED);
   }
 
   set(key: string, valueMsgpack: Uint8Array): void {

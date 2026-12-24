@@ -10,6 +10,9 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { PassThrough } from 'node:stream';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { CRC32C, Storage } from '@google-cloud/storage';
 import { GcsStorageAdapter } from '../../src/adapters/gcs.js';
 import type { GcsBucket } from '../../src/adapters/gcs.js';
 import { ProllyTreeStore } from '../../src/partitioner.js';
@@ -24,6 +27,43 @@ const K = (s: string) => ProllyTreeStore.asKey(s);
 const patchOps = (ops: unknown[]) => JSON.stringify(ops) as never;
 const httpError = (code: number) => Object.assign(new Error(String(code)), { code });
 const bytes = (...b: number[]) => new Uint8Array(b);
+
+describe('what the Google client sends', () => {
+  // The client silently ignores options it does not recognise, so a precondition
+  // that is merely passed to it proves nothing. Check the request itself.
+  test('conditional writes and deletes carry their precondition', async () => {
+    const requests: string[] = [];
+    const crc = new CRC32C();
+    crc.update(Buffer.from(bytes(1)));
+    const checksum = crc.toString(); // the client verifies it after an upload
+    const server = createServer((req, res) => {
+      requests.push(`${req.method} ${new URL(req.url!, 'http://x').searchParams.get('ifGenerationMatch')}`);
+      req.resume().on('end', () => {
+        if (req.method === 'DELETE') { res.writeHead(requests.length > 3 ? 412 : 204).end(); return; }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(req.method === 'GET'
+          ? { items: [{ name: 'k', generation: '7', timeCreated: '2026-01-02T03:04:05.000Z' }] }
+          : { name: 'k', generation: '8', crc32c: checksum }));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const storage = new Storage({ apiEndpoint: `http://127.0.0.1:${port}`, projectId: 'x' });
+      const adapter = new GcsStorageAdapter({ bucket: storage.bucket('b') as unknown as GcsBucket });
+
+      expect(await adapter.listBlobVersions('k'))
+        .toEqual([{ key: 'k', version: '7', updatedAt: Date.UTC(2026, 0, 2, 3, 4, 5) }]);
+      await adapter.persistBlobIf(K('k'), bytes(1), '7');
+      expect(await adapter.deleteBlobIf(K('k'), '8')).toBe(true);
+      expect(await adapter.deleteBlobIf(K('k'), '9')).toBe(false);
+      expect(requests).toEqual(['GET null', 'POST 7', 'DELETE 8', 'DELETE 9']);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+});
 
 describe('error translation', () => {
   const failingWith = (code: number, stored?: Uint8Array) => new GcsStorageAdapter({
