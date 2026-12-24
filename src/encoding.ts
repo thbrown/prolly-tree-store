@@ -122,56 +122,86 @@ export function unescapeSegment(segment: string): string {
 // ─── Document flattening ─────────────────────────────────────────────────────
 
 /**
- * Flatten a JSON document into a map of tree key → stored value.
+ * Walk a JSON document's `[tree key, stored value]` entries in tree key order.
  *
  * This defines the library's canonical stored form: for any document key `k`,
- * the stored leaf entries are exactly `flattenDocument(get(k))`.
+ * the stored leaf entries are exactly `flattenEntries(get(k))`.
  *
  * - Each scalar leaf gets one entry.
  * - Each array gets an `ARRAY_MARKER` entry at its own key, plus one subtree per
  *   element at a densely-numbered, zero-padded index. An empty array is the
  *   marker alone.
  * - Objects are the unmarked default; an empty object is stored as its own value.
+ *
+ * Entries are produced on demand, so a large document is never held twice.
+ * Visiting each object's members in segment order yields full keys in order,
+ * because the separator sorts below every character a segment can contain.
  */
-export function flattenDocument(
+export function* flattenEntries(
   doc: JSONValue,
   prefix: string = ''
-): Map<string, StoredValue> {
-  const result = new Map<string, StoredValue>();
-  _flatten(doc, prefix, result);
-  return result;
+): Generator<[string, StoredValue], void, undefined> {
+  // An explicit stack: nested generators would pass every entry up through one
+  // frame per level of the document.
+  type Frame = { prefix: string; next: number } &
+    ({ array: JSONValue[] } | { array: null; members: [segment: string, value: JSONValue][] });
+  const stack: Frame[] = [];
+
+  let key = prefix;
+  let value = doc;
+  for (;;) {
+    if (Array.isArray(value)) {
+      // The marker is written for empty and non-empty arrays alike, so container
+      // shape is always recoverable (and always part of entryHash).
+      yield [key, ARRAY_MARKER];
+      stack.push({ prefix: key, next: 0, array: value });
+    } else if (value !== null && typeof value === 'object' && Object.keys(value).length > 0) {
+      stack.push({ prefix: key, next: 0, array: null, members: sortedMembers(value, key) });
+    } else {
+      yield [key, value];
+    }
+
+    // Move to the next unvisited child of the innermost container that has one.
+    for (;;) {
+      const frame = stack[stack.length - 1];
+      if (!frame) return;
+      const i = frame.next++;
+      if (i < (frame.array ?? frame.members).length) {
+        if (frame.array) {
+          key = joinKey(frame.prefix, padIndex(i));
+          value = frame.array[i];
+        } else {
+          key = joinKey(frame.prefix, frame.members[i][0]);
+          value = frame.members[i][1];
+        }
+        break;
+      }
+      stack.pop();
+    }
+  }
 }
 
-function _flatten(
-  value: JSONValue,
-  prefix: string,
-  out: Map<string, StoredValue>
-): void {
-  if (Array.isArray(value)) {
-    // The marker is written for empty and non-empty arrays alike, so container
-    // shape is always recoverable (and always part of entryHash).
-    out.set(prefix, ARRAY_MARKER);
-    for (let i = 0; i < value.length; i++) {
-      _flatten(value[i], joinKey(prefix, padIndex(i)), out);
-    }
-  } else if (value !== null && typeof value === 'object') {
-    const keys = Object.keys(value);
-    if (keys.length === 0) {
-      out.set(prefix, value);
-      return;
-    }
-    for (const k of keys) {
+/** An object's members as `[escaped segment, value]`, in segment order. */
+function sortedMembers(
+  object: Record<string, JSONValue>,
+  prefix: string
+): [string, JSONValue][] {
+  return Object.keys(object)
+    .map((k): [string, JSONValue] => {
       if (k.includes(SEP)) {
         throw new InvalidDocumentError(
           treeKeyToPointer(prefix) as string,
           'object keys must not contain a NUL byte'
         );
       }
-      _flatten((value as Record<string, JSONValue>)[k], joinKey(prefix, escapeSegment(k)), out);
-    }
-  } else {
-    out.set(prefix, value);
-  }
+      return [escapeSegment(k), object[k]];
+    })
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** `flattenEntries` collected into a map. */
+export function flattenDocument(doc: JSONValue, prefix: string = ''): Map<string, StoredValue> {
+  return new Map(flattenEntries(doc, prefix));
 }
 
 /**

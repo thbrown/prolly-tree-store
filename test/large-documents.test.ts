@@ -121,3 +121,41 @@ describe('patch on a large document', () => {
     expect(await store.get(A)).toEqual({ items: {} });
   });
 });
+
+describe('put on a large document', () => {
+  test('rewrites only what changed, without reading leaves back', async () => {
+    const { adapter, store, chunks } = await setup();
+    const doc = makeDoc(5000) as { items: Record<string, JSONValue> };
+    doc.items.id002500 = 'changed';
+    const written: string[] = [];
+    const persist = adapter.persistBlob.bind(adapter);
+    adapter.persistBlob = async (key, value) => { written.push(key as string); return persist(key, value); };
+
+    await store.put(A, doc);
+
+    expect(written.length).toBeLessThan(10);
+    expect(adapter.reads.length).toBeLessThan(chunks / 10);
+    expect(await store.get(A)).toEqual(doc);
+  });
+
+  test('hands adapters buffers with no slack behind them', async () => {
+    const { adapter } = await setup(200);
+    for (const key of await adapter.listBlobs('chunks/')) {
+      const blob = await adapter.readBlob(key) as Uint8Array;
+      expect(blob.buffer.byteLength).toBe(blob.byteLength);
+    }
+  });
+
+  test('a failed chunk write rejects and leaves the stored document alone', async () => {
+    const { adapter, store } = await setup(500);
+    const before = await store.get(A);
+    const persist = adapter.persistBlob.bind(adapter);
+    let writes = 0;
+    adapter.persistBlob = async (key, value) => {
+      if (++writes === 3) throw new Error('disk full');
+      return persist(key, value);
+    };
+    await expect(store.put(A, { other: makeDoc(500) })).rejects.toThrow('disk full');
+    expect(await store.get(A)).toEqual(before);
+  });
+});
