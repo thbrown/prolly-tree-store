@@ -181,23 +181,29 @@ A changed `chunkSize` never invalidates stored data — `get`, `diff` and `getRo
 ## Writing a StorageAdapter
 
 ```typescript
+type StoredBlob = JSONBlob | Uint8Array;
+
 interface StorageAdapter {
-  persistBlob(key: KeyString, value: JSONBlob): Promise<void>;
-  readBlob(key: KeyString): Promise<JSONBlob>;      // throw BlobNotFoundError if missing
+  persistBlob(key: KeyString, value: StoredBlob): Promise<void>;
+  readBlob(key: KeyString): Promise<StoredBlob>;    // throw BlobNotFoundError if missing
   deleteBlob(key: KeyString): Promise<void>;
-  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, JSONBlob>>; // batch read
-  listBlobs?(prefix: string): Promise<KeyString[]>;                 // required by gc()
+  readBlobs?(keys: KeyString[]): Promise<Map<KeyString, StoredBlob>>; // batch read
+  listBlobs?(prefix: string): Promise<KeyString[]>;                   // required by gc()
+
+  // Compare-and-swap for root pointers. Implement both or neither.
+  readBlobVersioned?(key: KeyString): Promise<{ value: StoredBlob; version: string }>;
+  persistBlobIf?(key: KeyString, value: StoredBlob, expectedVersion: string | null): Promise<void>;
 }
 ```
 
-Values are opaque strings. Keys look like:
+Keys look like:
 
-- `__root__/{documentKey}` — the root pointer, one small JSON blob per document
-- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, base64-encoded msgpack, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters
+- `__root__/{documentKey}` — the root pointer, one small JSON string per document
+- `chunks/{documentKey}/{xx}/{64-char-hex}` — a tree node, as msgpack bytes, addressed by its BLAKE3 `chunkHash` and sharded by the first two hex characters
 
 Chunk keys are **namespaced per document**. That is what makes `delete` and `gc` safe without reference counting: no other document can point at these chunks. The cost is that two documents holding identical content store it twice — there is no cross-document sharing.
 
-Because chunk keys are content-addressed, `persistBlob` is idempotent and safe to race. Root pointer writes are last-writer-wins; use a conditional write on `__root__/` keys if you need better.
+Because chunk keys are content-addressed, `persistBlob` is idempotent and safe to race. Root pointer writes are last-writer-wins unless the adapter implements the compare-and-swap pair, in which case the losing writer gets a `ConcurrentModificationError` and should re-read and retry.
 
 ### Retryable vs fatal errors
 
