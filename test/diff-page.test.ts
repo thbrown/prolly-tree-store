@@ -105,6 +105,21 @@ describe('diffPage', () => {
     expect(patches.flatMap(patch => JSON.parse(patch))).toEqual([{ op: 'remove', path: '/b' }]);
   });
 
+  it('still sends a string larger than a page, and carries on after it', async () => {
+    const store = makeStore(1024);
+    const doc = { a: 1, note: 'é"'.repeat(500_000), players: account(3).players, teams: account(3).teams };
+    await store.put(k('doc'), doc);
+    const patches = await pages(store, null, k('doc'), { maxBytes: 1000 });
+    expect(applyAll({}, patches)).toEqual(doc);
+    // Only the page with the string is large.
+    expect(patches.filter(patch => patch.length > 1500)).toHaveLength(1);
+
+    const client = makeStore(256);
+    await client.put(k('copy'), {});
+    for (const patch of patches) await client.patch(k('copy'), patch as any);
+    expect(await client.getRootHash(k('copy'))).toEqual(await store.getRootHash(k('doc')));
+  });
+
   it('lets a client edit what has arrived without losing or deleting anything', async () => {
     const server = makeStore(1024);
     const client = makeStore(256, true);
