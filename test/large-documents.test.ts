@@ -172,3 +172,19 @@ describe('put on a large document', () => {
     expect(await store.get(A)).toEqual(before);
   });
 });
+
+describe('get on a large document', () => {
+  test('lets other work on the thread run while it rebuilds the document', async () => {
+    const { store } = await setup(10);
+    const doc = makeDoc(100_000);
+    await store.put(A, doc);
+    let turns = 0;
+    const timer = setInterval(() => { turns++; }, 1);
+    const started = performance.now();
+    const result = await store.get(A);
+    const elapsed = performance.now() - started;
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(Math.min(3, elapsed / 200));
+    expect(result).toEqual(doc);
+  });
+});

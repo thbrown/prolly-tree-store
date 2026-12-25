@@ -69,7 +69,7 @@ export function childIndexForKey(node: InternalNode, key: string): number {
   return lo;
 }
 
-/** Every entry at or beneath `prefix`, in no particular order. */
+/** Every entry at or beneath `prefix`, in key order. */
 export async function scanPrefix(
   rootHash: Uint8Array,
   prefix: string,

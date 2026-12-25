@@ -19,6 +19,12 @@
       "types": "./dist/adapters/indexeddb.d.ts"
     }
   },
+  "typesVersions": {
+    "*": {
+      "gcs": ["./dist/adapters/gcs.d.ts"],
+      "indexeddb": ["./dist/adapters/indexeddb.d.ts"]
+    }
+  },
   "files": [
     "dist",
     "README.md"

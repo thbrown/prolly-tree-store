@@ -2,7 +2,6 @@ import type {
   StorageAdapter,
   KeyString,
   JSONValue,
-  StoredValue,
   ContentHash,
   RootPointer,
   JSONPointer,
@@ -11,7 +10,8 @@ import { toKey } from './types.js';
 import { BlobNotFoundError } from './errors.js';
 import { decodeRootPointer, decodeValue } from './serialization.js';
 import { entryHashToContentHash } from './hashing.js';
-import { unflattenEntries, relativeKey } from './encoding.js';
+import { Unflattener, relativeKey } from './encoding.js';
+import { MAX_BLOCKING_MS, nextTurn } from './scheduling.js';
 import { resolvePointer } from './pointer.js';
 import { treeReader, scanPrefix } from './prefix-scan.js';
 import { newNodeCache } from './tree-utils.js';
@@ -52,11 +52,16 @@ export async function readSubtree(
   const entries = await scanPrefix(rootHash, treeKey, docKey, adapter, cache);
   if (entries.length === 0) return undefined;
 
-  return unflattenEntries(
-    entries.map(
-      e => [relativeKey(e.key, treeKey), decodeValue(e.valueMsgpack)] as [string, StoredValue]
-    )
-  );
+  const unflattener = new Unflattener();
+  let blockedSince = performance.now();
+  for (const [i, entry] of entries.entries()) {
+    unflattener.add(relativeKey(entry.key, treeKey), decodeValue(entry.valueMsgpack));
+    if (i % 256 === 255 && performance.now() - blockedSince > MAX_BLOCKING_MS) {
+      await nextTurn();
+      blockedSince = performance.now();
+    }
+  }
+  return unflattener.finish();
 }
 
 /**

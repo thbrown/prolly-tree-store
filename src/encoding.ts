@@ -220,61 +220,72 @@ export function flattenDocument(doc: JSONValue, prefix: string = ''): Map<string
 }
 
 /**
- * Reconstruct a JSON document from `[treeKey, value]` entries, whose keys are
- * relative to the level being rebuilt (the caller strips any common prefix).
+ * Rebuilds a JSON document from its `[tree key, value]` entries, added one at a
+ * time in key order. Keys are relative to the level being rebuilt.
  */
-export function unflattenEntries(entries: [string, StoredValue][]): JSONValue {
-  if (entries.length === 0) return {};
-  return _unflatten(entries);
-}
+export class Unflattener {
+  private root: JSONValue | undefined;
+  /** Segments leading to the innermost open container. */
+  private path: string[] = [];
+  /** The containers along `path`, starting with the root. */
+  private open: (JSONValue[] | Record<string, JSONValue>)[] = [];
 
-function _unflatten(entries: [string, StoredValue][]): JSONValue {
-  if (entries.length === 0) return null;
+  add(key: string, stored: StoredValue): void {
+    const value = stored === ARRAY_MARKER ? [] : (stored as JSONValue);
+    if (key === '') {
+      this.root = value;
+      this.path = [];
+      this.open = isContainer(value) ? [value] : [];
+      return;
+    }
+    if (this.open.length === 0) this.open.push((this.root = {}));
 
-  // An entry whose remaining key is empty describes *this* level: either a
-  // scalar, an empty object, or an array marker.
-  let self: StoredValue | undefined;
-  const deeper: [string, StoredValue][] = [];
-  for (const [k, v] of entries) {
-    if (k === '') self = v;
-    else deeper.push([k, v]);
+    const segments = key.split(SEP);
+    const parents = segments.length - 1;
+    let depth = 0;
+    while (depth < parents && depth < this.path.length && this.path[depth] === segments[depth]) depth++;
+    this.path.length = depth;
+    this.open.length = depth + 1;
+
+    // Only arrays have an entry of their own, so anything else is an object.
+    for (; depth < parents; depth++) this.append(segments[depth], {});
+    this.append(segments[parents], value);
   }
 
-  const isArray = self === ARRAY_MARKER;
-
-  if (deeper.length === 0) {
-    if (isArray) return [];
-    return self === undefined ? null : (self as JSONValue);
+  finish(): JSONValue {
+    return this.root === undefined ? {} : this.root;
   }
 
-  // Group the deeper entries by their first path segment
-  const groups = new Map<string, [string, StoredValue][]>();
-  for (const [k, v] of deeper) {
-    const sepIdx = k.indexOf(SEP);
-    const head = sepIdx === -1 ? k : k.slice(0, sepIdx);
-    const rest = sepIdx === -1 ? '' : k.slice(sepIdx + 1);
-    let group = groups.get(head);
-    if (!group) groups.set(head, (group = []));
-    group.push([rest, v]);
-  }
-
-  if (isArray) {
-    // Indices are dense and zero-padded, so lexicographic order is numeric order.
-    return [...groups.keys()]
-      .sort()
-      .map(head => _unflatten(groups.get(head)!));
-  }
-
-  const obj: Record<string, JSONValue> = {};
-  for (const [head, group] of groups) {
-    const key = unescapeSegment(head);
-    const value = _unflatten(group);
-    if (key === '__proto__') {
-      // Assignment would set the prototype and lose the member.
-      Object.defineProperty(obj, key, { value, enumerable: true, configurable: true, writable: true });
+  private append(segment: string, value: JSONValue): void {
+    const parent = this.open[this.open.length - 1];
+    if (Array.isArray(parent)) {
+      // Indices are dense and zero-padded, so key order is element order.
+      parent.push(value);
     } else {
-      obj[key] = value;
+      const key = unescapeSegment(segment);
+      if (key === '__proto__') {
+        // Assignment would set the prototype and lose the member.
+        Object.defineProperty(parent, key, { value, enumerable: true, configurable: true, writable: true });
+      } else {
+        parent[key] = value;
+      }
+    }
+    if (isContainer(value)) {
+      this.path.push(segment);
+      this.open.push(value);
     }
   }
-  return obj;
+}
+
+function isContainer(value: JSONValue): value is JSONValue[] | Record<string, JSONValue> {
+  return value !== null && typeof value === 'object';
+}
+
+/** Reconstruct a JSON document from all of its entries, as `Unflattener` does. */
+export function unflattenEntries(entries: [string, StoredValue][]): JSONValue {
+  const inOrder = entries.every((entry, i) => i === 0 || entries[i - 1][0] < entry[0]);
+  const sorted = inOrder ? entries : [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const unflattener = new Unflattener();
+  for (const [key, value] of sorted) unflattener.add(key, value);
+  return unflattener.finish();
 }
