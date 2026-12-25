@@ -216,7 +216,7 @@ await store.gc(K('acct1/local')); // cleans up the whole acct1 group
 
 - **You have to run `gc`.** `put`, `patch` and `delete` never remove chunks in this mode, because another document may be using them. `gc(key)` covers every document in the group and is safe to run while others write.
 - `gc` skips chunks written in the last hour (`graceMs`), which must be longer than your longest `put`, and waits 10 seconds (`settleMs`) to be sure nothing is in progress. If the group keeps changing it throws `ConcurrentModificationError` and deletes nothing; try again later. Run it in the background, not during a request.
-- Every store that opens these documents must set the option. Documents stored without it have to be `put` again.
+- Every store that opens these documents must set the option. One that doesn't match how a document was stored gets a `SharedChunksMismatchError`, and nothing is changed. To switch a document over, `get` and `delete` it with the old setting, then `put` it with the new one.
 - The adapter must implement `listBlobs`, `readBlobVersioned`, `persistBlobIf`, `listBlobVersions` and `deleteBlobIf`. The [included adapters](#adapters) do.
 
 ### `calibrate()` → `PartitionerState`
@@ -301,6 +301,7 @@ class MyAdapter implements StorageAdapter {
 | `PatchTestFailedError` | `patch` | An RFC 6902 `test` op did not match; nothing was written |
 | `UnsupportedPatchOperationError` | `patch` | An operation that cannot be applied — see the table above |
 | `InvalidDocumentError` | `put`, `patch` | A document that cannot be represented (an object key containing a NUL byte) |
+| `SharedChunksMismatchError` | any use of a stored document | It was stored with `sharedChunks` and this store doesn't set it, or the reverse |
 | `UnsupportedFormatError` | any read | The stored tree was written by an incompatible format version |
 | `RetryableStorageError` | your adapter | A transient failure that is safe to retry |
 

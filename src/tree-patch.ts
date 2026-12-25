@@ -9,7 +9,6 @@ import type {
   InternalNode,
 } from './types.js';
 import {
-  decodeRootPointer,
   encodeNode,
   nodeBytesToBlob,
 } from './serialization.js';
@@ -23,7 +22,7 @@ import {
 } from './prolly.js';
 import type { Child, BuiltNode } from './prolly.js';
 import * as jsonpatch from 'fast-json-patch';
-import { chunkKey, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
+import { chunkKey, decodeRoot, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
 import { treeReader, childIndexForKey } from './prefix-scan.js';
 import type { EntryReader } from './prefix-scan.js';
@@ -265,7 +264,7 @@ export async function patch(
   const ops: jsonpatch.Operation[] = JSON.parse(patches as string);
 
   const base = await readRootBlob(key, adapter);
-  const rootPtr = decodeRootPointer(base.value);
+  const rootPtr = decodeRoot(key, base.value, adapter);
 
   if (ops.length === 0) return entryHashToContentHash(rootPtr.entryHash);
 

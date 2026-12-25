@@ -23,10 +23,10 @@
  */
 import type { ContentHash, KeyString, StorageAdapter, VersionedBlob } from './types.js';
 import { CHUNK_PREFIX, ROOT_PREFIX, toKey } from './types.js';
-import { BlobNotFoundError, ConcurrentModificationError } from './errors.js';
+import { BlobNotFoundError, ConcurrentModificationError, UnsupportedFormatError } from './errors.js';
 import { decodeRootPointer } from './serialization.js';
 import { entryHashToContentHash } from './hashing.js';
-import { isChunkUnder, rootKey } from './tree-utils.js';
+import { SHARES_CHUNKS, decodeRoot, isChunkUnder, rootKey } from './tree-utils.js';
 import { collectAllChunkHexes } from './tree-write.js';
 
 const SHARED_PREFIX = 'shared/';
@@ -38,7 +38,8 @@ export const DEFAULT_SETTLE_MS = 10_000;
 const MAX_ATTEMPTS = 5;
 
 type SharedCapable = StorageAdapter & Required<Pick<StorageAdapter,
-  'listBlobs' | 'readBlobVersioned' | 'persistBlobIf' | 'listBlobVersions' | 'deleteBlobIf'>>;
+  'listBlobs' | 'readBlobVersioned' | 'persistBlobIf' | 'listBlobVersions' | 'deleteBlobIf'>>
+  & { [SHARES_CHUNKS]?: true };
 
 /** The part of a document key that names its group: everything before the last slash. */
 export function groupOf(docKey: KeyString): string {
@@ -69,6 +70,7 @@ export function withSharedChunks(adapter: StorageAdapter): SharedCapable {
   };
 
   return {
+    [SHARES_CHUNKS]: true,
     persistBlob: (key, value) => a.persistBlob(locate(key), value),
     readBlob: key => a.readBlob(locate(key)),
     deleteBlob: key => a.deleteBlob(locate(key)),
@@ -92,6 +94,28 @@ async function readRootIfExists(
   }
 }
 
+/**
+ * Read a root pointer that is about to be replaced or deleted, if there is one.
+ * Fails if the document does not share chunks, since nothing would clean them up.
+ */
+async function readReplaceableRoot(
+  key: KeyString,
+  adapter: SharedCapable
+): Promise<VersionedBlob | null> {
+  const blob = await readRootIfExists(key, adapter);
+  try {
+    if (blob) decodeRoot(key, blob.value, adapter);
+  } catch (e) {
+    if (!(e instanceof UnsupportedFormatError)) throw e; // Too old to use anyway
+  }
+  return blob;
+}
+
+/** Delete a document but not its chunks, which `gc` does once nothing uses them. */
+export async function removeShared(key: KeyString, adapter: SharedCapable): Promise<void> {
+  if (await readReplaceableRoot(key, adapter)) await adapter.deleteBlob(rootKey(key));
+}
+
 /** Make `to` identical to `from` by pointing it at the same tree. */
 export async function snapshot(
   from: KeyString,
@@ -107,9 +131,9 @@ export async function snapshot(
     const started = Date.now();
     const [source, target] = await Promise.all([
       adapter.readBlobVersioned(rootKey(from)),
-      readRootIfExists(to, adapter),
+      readReplaceableRoot(to, adapter),
     ]);
-    const hash = entryHashToContentHash(decodeRootPointer(source.value).entryHash);
+    const hash = entryHashToContentHash(decodeRoot(from, source.value, adapter).entryHash);
     if (expectedHash !== undefined && hash !== expectedHash) {
       throw new ConcurrentModificationError(from);
     }
@@ -195,8 +219,11 @@ async function collectReachable(
   const reachable = new Set<string>();
   try {
     // One set for all of them: a subtree the group shares is walked only once.
-    await Promise.all(roots.map(({ key, blob }) =>
-      collectAllChunkHexes(decodeRootPointer(blob.value).chunkHash, key, adapter, reachable)));
+    await Promise.all(roots.map(async ({ key, blob }) => {
+      const root = decodeRootPointer(blob.value);
+      // Documents stored without sharedChunks have chunks of their own
+      if (root.shared) await collectAllChunkHexes(root.chunkHash, key, adapter, reachable);
+    }));
     return reachable;
   } catch (e) {
     if (e instanceof BlobNotFoundError) return e;

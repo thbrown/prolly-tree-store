@@ -8,10 +8,10 @@ import type {
   InternalNode,
 } from './types.js';
 import { toPatch } from './types.js';
-import { decodeRootPointer, decodeValue } from './serialization.js';
+import { decodeValue } from './serialization.js';
 import { ancestorPrefixes, unflattenEntries, treeKeyToPointer, isUnderPrefix, relativeKey } from './encoding.js';
 import * as jsonpatch from 'fast-json-patch';
-import { rootKey, fetchNode, newNodeCache, toHex } from './tree-utils.js';
+import { rootKey, decodeRoot, fetchNode, newNodeCache, toHex } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
 import { existsPrefix, getEntry, kindOf } from './prefix-scan.js';
 import { readSubtree } from './tree-read.js';
@@ -334,8 +334,8 @@ export async function diff(
     adapter.readBlob(rootKey(keyB)),
   ]);
 
-  const rootA = decodeRootPointer(blobA);
-  const rootB = decodeRootPointer(blobB);
+  const rootA = decodeRoot(keyA, blobA, adapter);
+  const rootB = decodeRoot(keyB, blobB, adapter);
 
   if (arraysEqual(rootA.entryHash, rootB.entryHash)) return toPatch('[]');
 

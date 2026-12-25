@@ -12,9 +12,9 @@ import { DEFAULT_CHUNK_SIZE, FORMAT_VERSION } from './types.js';
 import { flattenEntries } from './encoding.js';
 import { buildNodes } from './prolly.js';
 import type { Child } from './prolly.js';
-import { nodeBytesToBlob, decodeRootPointer, decodeNode, blobToNodeBytes } from './serialization.js';
+import { nodeBytesToBlob, decodeNode, blobToNodeBytes } from './serialization.js';
 import { entryHashToContentHash, toHex, hexToBytes } from './hashing.js';
-import { rootKey, chunkKey, chunkPrefix, isChunkUnder, readRootBlob, commitRoot } from './tree-utils.js';
+import { rootKey, decodeRoot, chunkKey, chunkPrefix, isChunkUnder, readRootBlob, commitRoot } from './tree-utils.js';
 import { BlobNotFoundError, UnsupportedFormatError } from './errors.js';
 
 /**
@@ -107,7 +107,7 @@ export async function put(
   try {
     const base = await readRootBlob(key, adapter);
     baseVersion = base.version;
-    const oldRootPtr = decodeRootPointer(base.value);
+    const oldRootPtr = decodeRoot(key, base.value, adapter);
     await collectAllChunkHexes(oldRootPtr.chunkHash, key, adapter, oldChunkHexes);
   } catch (e) {
     // No existing document, or one that cannot be walked and is being replaced.
@@ -136,7 +136,7 @@ export async function put(
   await writes.drain();
 
   // Write the root pointer
-  const rootPointer: RootPointer = {
+  const rootPointer = {
     format: FORMAT_VERSION,
     chunkHash: root.chunkHash,
     entryHash: root.entryHash,
@@ -179,7 +179,7 @@ export async function gc(key: KeyString, adapter: StorageAdapter): Promise<numbe
 
   let rootPtr: RootPointer;
   try {
-    rootPtr = decodeRootPointer(await adapter.readBlob(rootKey(key)));
+    rootPtr = decodeRoot(key, await adapter.readBlob(rootKey(key)), adapter);
   } catch (e) {
     // Only a definite "not found" means the chunks are unreachable. Treating a
     // timeout or a 503 the same way would delete a live document.
@@ -214,7 +214,7 @@ export async function remove(
   const rKey = rootKey(key);
   let rootPtr: RootPointer;
   try {
-    rootPtr = decodeRootPointer(await adapter.readBlob(rKey));
+    rootPtr = decodeRoot(key, await adapter.readBlob(rKey), adapter);
   } catch (e) {
     if (!(e instanceof BlobNotFoundError)) throw e;
     return; // Key doesn't exist — no-op

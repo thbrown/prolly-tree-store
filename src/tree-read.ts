@@ -8,7 +8,7 @@ import type {
 } from './types.js';
 import { toKey } from './types.js';
 import { BlobNotFoundError } from './errors.js';
-import { decodeRootPointer, decodeValue } from './serialization.js';
+import { decodeValue } from './serialization.js';
 import { entryHashToContentHash } from './hashing.js';
 import { Unflattener, relativeKey } from './encoding.js';
 import { MAX_BLOCKING_MS, nextTurn } from './scheduling.js';
@@ -16,14 +16,14 @@ import { resolvePointer } from './pointer.js';
 import { treeReader, scanPrefix } from './prefix-scan.js';
 import { newNodeCache } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
-import { rootKey } from './tree-utils.js';
+import { rootKey, decodeRoot } from './tree-utils.js';
 
 async function fetchRootPointer(
   key: KeyString,
   adapter: StorageAdapter
 ): Promise<RootPointer> {
   const blob = await adapter.readBlob(rootKey(key));
-  return decodeRootPointer(blob);
+  return decodeRoot(key, blob, adapter);
 }
 
 /**

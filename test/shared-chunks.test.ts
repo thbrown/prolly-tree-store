@@ -2,7 +2,7 @@
 import { describe, test, expect } from 'vitest';
 import { ProllyTreeStore } from '../src/partitioner.js';
 import { MemoryStorageAdapter } from '../src/adapters/memory.js';
-import { BlobNotFoundError, ConcurrentModificationError } from '../src/errors.js';
+import { BlobNotFoundError, ConcurrentModificationError, SharedChunksMismatchError } from '../src/errors.js';
 import { toPatch } from '../src/types.js';
 import type { JSONValue, KeyString, StoredBlob } from '../src/types.js';
 
@@ -243,5 +243,73 @@ describe('misuse', () => {
   test('an adapter without compare-and-swap is rejected up front', () => {
     const adapter = { persistBlob: async () => {}, readBlob: async () => new Uint8Array(), deleteBlob: async () => {} };
     expect(() => new ProllyTreeStore({ adapter, sharedChunks: true })).toThrow('persistBlobIf');
+  });
+});
+
+describe('a store with a different sharedChunks setting', () => {
+  const OTHER = K('acct/other');
+  const operations: Record<string, (store: ProllyTreeStore) => Promise<unknown>> = {
+    get: s => s.get(LOCAL),
+    'get with a pointer': s => s.get(LOCAL, ProllyTreeStore.asPointer('/items/id1')),
+    getRootHash: s => s.getRootHash(LOCAL),
+    put: s => s.put(LOCAL, { a: 1 }),
+    patch: s => s.patch(LOCAL, set('/items/new', 1)),
+    'diff from': s => s.diff(LOCAL, OTHER),
+    'diff to': s => s.diff(OTHER, LOCAL),
+    'diffPage from': s => s.diffPage(LOCAL, OTHER),
+    'diffPage to': s => s.diffPage(null, LOCAL),
+    compact: s => s.compact(LOCAL),
+    delete: s => s.delete(LOCAL),
+  };
+  const sharedOnly: typeof operations = {
+    'snapshot from': s => s.snapshot(LOCAL, OTHER),
+    'snapshot to': s => s.snapshot(OTHER, LOCAL),
+  };
+
+  for (const storedShared of [true, false]) {
+    const cases = storedShared
+      ? { ...operations, gc: (s: ProllyTreeStore) => s.gc(LOCAL) }
+      : { ...operations, ...sharedOnly };
+    test.each(Object.entries(cases))(`stored ${storedShared ? 'with' : 'without'} it: %s fails and changes nothing`, async (_name, run) => {
+      const adapter = new MemoryStorageAdapter();
+      const make = (sharedChunks: boolean) =>
+        new ProllyTreeStore({ adapter, initialState: { chunkSize: 512 }, sharedChunks });
+      const owner = make(storedShared), wrong = make(!storedShared);
+      await owner.put(LOCAL, makeDoc(100));
+      await wrong.put(OTHER, makeDoc(20));
+      const before = adapter.keys().sort();
+      const hash = await owner.getRootHash(LOCAL);
+
+      await expect(run(wrong)).rejects.toThrow(SharedChunksMismatchError);
+
+      expect(await owner.getRootHash(LOCAL)).toBe(hash);
+      expect(await owner.get(LOCAL)).toEqual(makeDoc(100));
+      for (const key of before) expect(adapter.keys()).toContain(key);
+    });
+  }
+
+  test('gc ignores documents in the group that keep their own chunks', async () => {
+    const { adapter, store, chunks } = makeStore();
+    const own = new ProllyTreeStore({ adapter, initialState: { chunkSize: 512 } });
+    await own.put(OTHER, makeDoc(50));
+    await store.put(LOCAL, makeDoc(100));
+    const before = chunks();
+    await store.patch(LOCAL, set('/items/id1/n', -1));
+    expect(chunks()).toBeGreaterThan(before);
+
+    expect(await store.gc(LOCAL, NOW)).toBeGreaterThan(0);
+    expect(chunks()).toBe(before);
+    expect(await own.get(OTHER)).toEqual(makeDoc(50));
+  });
+
+  test('a document can be switched over', async () => {
+    const { adapter, store } = makeStore();
+    const own = new ProllyTreeStore({ adapter, initialState: { chunkSize: 512 } });
+    await own.put(LOCAL, makeDoc(50));
+    const value = await own.get(LOCAL);
+    await own.delete(LOCAL);
+    await store.put(LOCAL, value);
+    expect(await store.get(LOCAL)).toEqual(makeDoc(50));
+    expect(adapter.keys().filter(k => k.startsWith('chunks/'))).toEqual([]);
   });
 });
