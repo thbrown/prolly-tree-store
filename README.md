@@ -88,6 +88,8 @@ Each node carries two hashes:
 
 `getRootHash` returns the `entryHash`. Structural sharing uses `chunkHash`. That split is what lets a browser tuned to 4 KB chunks and a bucket tuned to 64 KB chunks compare state directly.
 
+Equal root hashes mean equal documents by any accident, but not against an attacker: because the entry hashes are XORed, someone who can choose a document's contents can construct two different documents with the same root hash. Use it to find out whether two copies are in sync, not as a signature or proof of integrity.
+
 ## API
 
 ### `new ProllyTreeStore(options)`
