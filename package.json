@@ -7,16 +7,16 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./gcs": {
-      "import": "./dist/adapters/gcs.js",
-      "types": "./dist/adapters/gcs.d.ts"
+      "types": "./dist/adapters/gcs.d.ts",
+      "default": "./dist/adapters/gcs.js"
     },
     "./indexeddb": {
-      "import": "./dist/adapters/indexeddb.js",
-      "types": "./dist/adapters/indexeddb.d.ts"
+      "types": "./dist/adapters/indexeddb.d.ts",
+      "default": "./dist/adapters/indexeddb.js"
     }
   },
   "typesVersions": {
