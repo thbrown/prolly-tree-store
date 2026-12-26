@@ -1,8 +1,8 @@
-import type { StorageAdapter, KeyString, TreeNode, RootPointer, VersionedBlob } from './types.js';
+import type { StorageAdapter, KeyString, ContentHash, TreeNode, RootPointer, VersionedBlob } from './types.js';
 import { ROOT_PREFIX, CHUNK_PREFIX, toKey } from './types.js';
-import { toHex } from './hashing.js';
+import { entryHashToContentHash, toHex } from './hashing.js';
 import { decodeNode, blobToNodeBytes, decodeRootPointer, encodeRootPointer } from './serialization.js';
-import { SharedChunksMismatchError } from './errors.js';
+import { ConcurrentModificationError, SharedChunksMismatchError } from './errors.js';
 
 export { toHex };
 export { hexToBytes } from './hashing.js';
@@ -48,6 +48,20 @@ export function decodeRoot(
     throw new SharedChunksMismatchError(docKey, root.shared);
   }
   return root;
+}
+
+/**
+ * Fail unless a document is at the version the caller expects; `null` means it must not exist.
+ * Only for what a write is about to be based on: the commit then fails if that changes.
+ */
+export function checkExpected(
+  docKey: KeyString,
+  current: RootPointer | null,
+  expectedHash: ContentHash | null | undefined
+): void {
+  if (expectedHash === undefined) return;
+  const hash = current && entryHashToContentHash(current.entryHash);
+  if (hash !== expectedHash) throw new ConcurrentModificationError(docKey);
 }
 
 /** Read a root pointer blob, with the version to commit against if there is one. */

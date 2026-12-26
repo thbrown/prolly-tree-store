@@ -14,8 +14,8 @@ import { buildNodes } from './prolly.js';
 import type { Child } from './prolly.js';
 import { nodeBytesToBlob, decodeNode, blobToNodeBytes } from './serialization.js';
 import { entryHashToContentHash, toHex, hexToBytes } from './hashing.js';
-import { rootKey, decodeRoot, chunkKey, chunkPrefix, isChunkUnder, readRootBlob, commitRoot } from './tree-utils.js';
-import { BlobNotFoundError, UnsupportedFormatError } from './errors.js';
+import { checkExpected, rootKey, decodeRoot, chunkKey, chunkPrefix, isChunkUnder, readRootBlob, commitRoot } from './tree-utils.js';
+import { BlobNotFoundError, ConcurrentModificationError, UnsupportedFormatError } from './errors.js';
 
 /**
  * Walk the tree rooted at `nodeHash` and collect every chunk hex hash into `out`.
@@ -94,7 +94,8 @@ export async function put(
   value: JSONValue,
   adapter: StorageAdapter,
   state?: Partial<PartitionerState>,
-  retainStaleChunks = false
+  retainStaleChunks = false,
+  expectedHash?: ContentHash | null
 ): Promise<ContentHash> {
   const chunkSize = state?.chunkSize ?? DEFAULT_CHUNK_SIZE;
 
@@ -104,18 +105,23 @@ export async function put(
   // written again rather than relied on: `gc` may be about to delete them.
   let oldChunkHexes = new Set<string>();
   let baseVersion: string | null | undefined = null;
+  let oldRoot: RootPointer | null = null;
   try {
     const base = await readRootBlob(key, adapter);
     baseVersion = base.version;
-    const oldRootPtr = decodeRoot(key, base.value, adapter);
-    await collectAllChunkHexes(oldRootPtr.chunkHash, key, adapter, oldChunkHexes);
+    oldRoot = decodeRoot(key, base.value, adapter);
+    checkExpected(key, oldRoot, expectedHash);
+    await collectAllChunkHexes(oldRoot.chunkHash, key, adapter, oldChunkHexes);
   } catch (e) {
     // No existing document, or one that cannot be walked and is being replaced.
     // Any other failure must surface: it says nothing about what is stored.
     if (!(e instanceof BlobNotFoundError || e instanceof UnsupportedFormatError)) throw e;
     // A walk cut short by a missing chunk has already listed that chunk.
     oldChunkHexes = new Set();
+    // One in an old format does exist, but has no hash to expect
+    if (expectedHash === null && e instanceof UnsupportedFormatError) throw new ConcurrentModificationError(key);
   }
+  checkExpected(key, oldRoot, expectedHash);
 
   const writes = new WriteQueue();
   const newChunkHexes = new Set<string>();

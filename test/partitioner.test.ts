@@ -1,6 +1,7 @@
 import { describe, test, expect, vi } from 'vitest';
 import { ProllyTreeStore } from '../src/partitioner.js';
 import { MemoryStorageAdapter } from '../src/adapters/memory.js';
+import { ConcurrentModificationError } from '../src/errors.js';
 
 function makePartitioner(options = {}) {
   return new ProllyTreeStore({
@@ -101,4 +102,45 @@ describe('ProllyTreeStore.asPointer', () => {
   test('throws for invalid pointer (no leading /)', () => {
     expect(() => ProllyTreeStore.asPointer('a/b')).toThrow();
   });
+});
+
+describe('expectedHash', () => {
+  const DOC = ProllyTreeStore.asKey('acct/doc');
+  const setA = (value: number) => JSON.stringify([{ op: 'replace', path: '/a', value }]) as any;
+
+  for (const sharedChunks of [false, true]) {
+    const make = (adapter = new MemoryStorageAdapter()) =>
+      new ProllyTreeStore({ adapter, initialState: { chunkSize: 512 }, sharedChunks });
+
+    test(`writes to the expected version only (sharedChunks: ${sharedChunks})`, async () => {
+      const store = make();
+      const first = await store.put(DOC, { a: 1, b: 1 }, null);
+      const second = await store.patch(DOC, setA(2), first);
+      const third = await store.put(DOC, { a: 3, b: 1 }, second);
+
+      await expect(store.patch(DOC, setA(9), second)).rejects.toThrow(ConcurrentModificationError);
+      await expect(store.patch(DOC, '[]' as any, second)).rejects.toThrow(ConcurrentModificationError);
+      await expect(store.put(DOC, { a: 9 }, second)).rejects.toThrow(ConcurrentModificationError);
+      await expect(store.put(DOC, { a: 9 }, null)).rejects.toThrow(ConcurrentModificationError);
+      expect(await store.getRootHash(DOC)).toBe(third);
+      expect(await store.get(DOC)).toEqual({ a: 3, b: 1 });
+    });
+
+    test(`a document that is gone is not the expected one (sharedChunks: ${sharedChunks})`, async () => {
+      const store = make();
+      const hash = await store.put(DOC, { a: 1 });
+      await store.delete(DOC);
+      await expect(store.put(DOC, { a: 2 }, hash)).rejects.toThrow(ConcurrentModificationError);
+    });
+
+    test(`only one of several writers based on the same version wins (sharedChunks: ${sharedChunks})`, async () => {
+      const adapter = new MemoryStorageAdapter();
+      const hash = await make(adapter).put(DOC, { a: 0, b: 1 });
+      const results = await Promise.allSettled(
+        [1, 2, 3, 4, 5].map(n => make(adapter).patch(DOC, setA(n), hash)));
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      const winner = results.findIndex(r => r.status === 'fulfilled') + 1;
+      expect(await make(adapter).get(DOC)).toEqual({ a: winner, b: 1 });
+    });
+  }
 });

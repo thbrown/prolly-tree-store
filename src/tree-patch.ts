@@ -22,7 +22,7 @@ import {
 } from './prolly.js';
 import type { Child, BuiltNode } from './prolly.js';
 import * as jsonpatch from 'fast-json-patch';
-import { chunkKey, decodeRoot, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
+import { checkExpected, chunkKey, decodeRoot, fetchNode, newNodeCache, readRootBlob, commitRoot } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
 import { treeReader, childIndexForKey } from './prefix-scan.js';
 import type { EntryReader } from './prefix-scan.js';
@@ -259,12 +259,14 @@ export async function patch(
   key: KeyString,
   patches: JSONPatchDocument,
   adapter: StorageAdapter,
-  retainStaleChunks = false
+  retainStaleChunks = false,
+  expectedHash?: ContentHash
 ): Promise<ContentHash> {
   const ops: jsonpatch.Operation[] = JSON.parse(patches as string);
 
   const base = await readRootBlob(key, adapter);
   const rootPtr = decodeRoot(key, base.value, adapter);
+  checkExpected(key, rootPtr, expectedHash);
 
   if (ops.length === 0) return entryHashToContentHash(rootPtr.entryHash);
 

@@ -146,20 +146,33 @@ export class ProllyTreeStore {
 
   // ── Document writes ────────────────────────────────────────────────────────
 
-  async put(key: KeyString, value: JSONValue): Promise<ContentHash> {
+  /**
+   * Store a document, replacing any that is already at `key`.
+   *
+   * With `expectedHash`, throws `ConcurrentModificationError` and changes nothing
+   * unless the stored document has that root hash. `null` means there must be none.
+   */
+  async put(key: KeyString, value: JSONValue, expectedHash?: ContentHash | null): Promise<ContentHash> {
     const state = await this.ensureState();
     return treePut(
       key,
       this.encoder ? this.encoder(value) : value,
       this.adapter,
       state,
-      this.retainStaleChunks
+      this.retainStaleChunks,
+      expectedHash
     );
   }
 
-  async patch(key: KeyString, patches: JSONPatchDocument): Promise<ContentHash> {
+  /**
+   * Apply an RFC 6902 patch.
+   *
+   * With `expectedHash`, throws `ConcurrentModificationError` and changes nothing
+   * unless the stored document still has that root hash.
+   */
+  async patch(key: KeyString, patches: JSONPatchDocument, expectedHash?: ContentHash): Promise<ContentHash> {
     await this.ensureState();
-    return this.onLiveTree(() => treePatch(key, patches, this.adapter, this.retainStaleChunks));
+    return this.onLiveTree(() => treePatch(key, patches, this.adapter, this.retainStaleChunks, expectedHash));
   }
 
   /**
