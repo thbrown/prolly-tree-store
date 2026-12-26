@@ -90,6 +90,21 @@ Each node carries two hashes:
 
 Equal root hashes mean equal documents by any accident, but not against an attacker: because the entry hashes are XORed, someone who can choose a document's contents can construct two different documents with the same root hash. Use it to find out whether two copies are in sync, not as a signature or proof of integrity.
 
+### How this differs from a plain Merkle tree
+
+A Merkle tree tells you which blocks differ. A Prolly tree is one whose nodes also hold sorted keys, so you can look up and change single values, and whose chunk boundaries depend on the keys, so an insert doesn't move every boundary after it.
+
+### Use ids for lists that change
+
+Array items are identified by their position, as in RFC 6902. Inserting or removing one anywhere but at the end moves everything after it, and `diff` reports all of that as changed. If your items have ids, store the list as an object instead. Adding one item to the start of a list of 1,000 (about 50 KB):
+
+| Stored as | Operations in the diff | Size of the diff |
+| --- | --- | --- |
+| `{ "players": [{ "id": "p1", … }, …] }` | 2,002 | 122 KB |
+| `{ "players": { "p1": { … }, … } }` | 1 | 85 bytes |
+
+It also means that patches made on two devices refer to the same item, even if one of them inserted something above it. If the order matters, store it separately, for example as a field of each item.
+
 ## API
 
 ### `new ProllyTreeStore(options)`
