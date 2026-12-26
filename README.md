@@ -104,9 +104,11 @@ Equal root hashes mean equal documents by any accident, but not against an attac
 | `sharedChunks` | `boolean` | `false` | Let related documents share chunks. See [Shared chunks](#shared-chunks) |
 | `encoder` / `decoder` | `(doc) => doc` | — | Document-level transform applied before storing / after reading |
 
-### `put(key, value)` → `ContentHash`
+### `put(key, value, expectedHash?)` → `ContentHash`
 
 Stores a whole document, replacing any existing value. Builds the tree, skips writing chunks that already exist, and deletes the previous version's chunks once the new root pointer is committed. Returns the chunk-size-independent `entryHash`.
+
+Pass the root hash you last saw as `expectedHash` to replace only that version: if the stored document has changed since, you get a `ConcurrentModificationError` and nothing is changed. `null` means there must not be a document yet. This is only airtight if the adapter implements the compare-and-swap pair.
 
 ### `get(key, pointer?)` → `JSONValue`
 
@@ -114,13 +116,15 @@ The whole document, or the value at an [RFC 6901](https://www.rfc-editor.org/rfc
 
 Pointers resolve against the *stored shape*: a numeric segment indexes an array only where an array is actually stored, so `{"byId": {"3": …}}` is addressable at `/byId/3` and is never mistaken for an array.
 
-### `patch(key, patches)` → `ContentHash`
+### `patch(key, patches, expectedHash?)` → `ContentHash`
 
 Applies an [RFC 6902](https://www.rfc-editor.org/rfc/rfc6902) patch without loading the document.
 
 <img src="https://raw.githubusercontent.com/thbrown/prolly-tree-store/master/docs/images/patch.gif" alt="A patch descends one node per level to the target leaf, rewrites only the path back to the root, and reuses every other node." width="760">
 
 Operations apply **in order**, each seeing the result of the one before, as RFC 6902 requires. Nothing is written until the whole list has been planned, so a rejected patch leaves the document untouched.
+
+Without `expectedHash`, a patch applies to whatever is stored by then. With it, the patch applies only to the version you computed it from, as described for `put`.
 
 Arrays behave like arrays: `add` at an index shifts the elements after it, `add` to `/-` appends, and `remove` reindexes. `move` and `copy` are supported.
 
