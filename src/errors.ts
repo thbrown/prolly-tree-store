@@ -83,6 +83,21 @@ export class InvalidDocumentError extends Error {
   }
 }
 
+/**
+ * Thrown when a document was stored with `sharedChunks` and this store does not
+ * have the option set, or the other way around. Nothing was changed.
+ */
+export class SharedChunksMismatchError extends Error {
+  readonly key: KeyString;
+
+  constructor(key: KeyString, storedShared: boolean) {
+    super(`"${key}" was stored ${storedShared ? 'with' : 'without'} sharedChunks, ` +
+      `so it cannot be used by a store ${storedShared ? 'without' : 'with'} it`);
+    this.name = 'SharedChunksMismatchError';
+    this.key = key;
+  }
+}
+
 /** Thrown when a stored root pointer was written by an incompatible version. */
 export class UnsupportedFormatError extends Error {
   readonly found: unknown;

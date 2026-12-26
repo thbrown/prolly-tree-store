@@ -9,6 +9,7 @@ export {
   UnsupportedPatchOperationError,
   InvalidDocumentError,
   UnsupportedFormatError,
+  SharedChunksMismatchError,
 } from './errors.js';
 export { MemoryStorageAdapter } from './adapters/memory.js';
 

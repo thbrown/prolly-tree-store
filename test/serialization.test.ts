@@ -111,6 +111,7 @@ describe('encodeRootPointer / decodeRootPointer', () => {
       entryHash: new Uint8Array(32).fill(0xcd),
       chunkSize: 4096,
       calibratedAt: 1700000000000,
+      shared: true,
     };
 
     const blob = encodeRootPointer(root);
@@ -120,6 +121,7 @@ describe('encodeRootPointer / decodeRootPointer', () => {
     expect(decoded.entryHash).toEqual(root.entryHash);
     expect(decoded.chunkSize).toBe(4096);
     expect(decoded.calibratedAt).toBe(1700000000000);
+    expect(decoded.shared).toBe(true);
   });
 });
 

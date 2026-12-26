@@ -187,6 +187,7 @@ export function encodeRootPointer(root: RootPointer): JSONBlob {
     entryHash: toHex(root.entryHash),
     chunkSize: root.chunkSize,
     calibratedAt: root.calibratedAt,
+    shared: root.shared,
   }));
 }
 
@@ -206,6 +207,7 @@ export function decodeRootPointer(blob: StoredBlob): RootPointer {
     entryHash: hexToBytes(raw.entryHash),
     chunkSize: raw.chunkSize,
     calibratedAt: raw.calibratedAt,
+    shared: raw.shared,
   };
 }
 

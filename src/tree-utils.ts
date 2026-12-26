@@ -1,7 +1,8 @@
 import type { StorageAdapter, KeyString, TreeNode, RootPointer, VersionedBlob } from './types.js';
 import { ROOT_PREFIX, CHUNK_PREFIX, toKey } from './types.js';
 import { toHex } from './hashing.js';
-import { decodeNode, blobToNodeBytes, encodeRootPointer } from './serialization.js';
+import { decodeNode, blobToNodeBytes, decodeRootPointer, encodeRootPointer } from './serialization.js';
+import { SharedChunksMismatchError } from './errors.js';
 
 export { toHex };
 export { hexToBytes } from './hashing.js';
@@ -31,6 +32,24 @@ export function chunkKey(docKey: KeyString, chunkHashBytes: Uint8Array): KeyStri
   return toKey(`${chunkPrefix(docKey)}${hex.slice(0, 2)}/${hex}`);
 }
 
+/** Marks the adapters `withSharedChunks` makes, which keep chunks somewhere else. */
+export const SHARES_CHUNKS = Symbol('sharesChunks');
+
+const sharesChunks = (adapter: StorageAdapter): boolean => SHARES_CHUNKS in adapter;
+
+/** Decode a root pointer, making sure its chunks are where `adapter` will look for them. */
+export function decodeRoot(
+  docKey: KeyString,
+  blob: VersionedBlob['value'],
+  adapter: StorageAdapter
+): RootPointer {
+  const root = decodeRootPointer(blob);
+  if (root.shared !== sharesChunks(adapter)) {
+    throw new SharedChunksMismatchError(docKey, root.shared);
+  }
+  return root;
+}
+
 /** Read a root pointer blob, with the version to commit against if there is one. */
 export async function readRootBlob(
   docKey: KeyString,
@@ -47,11 +66,11 @@ export async function readRootBlob(
  */
 export async function commitRoot(
   docKey: KeyString,
-  root: RootPointer,
+  root: Omit<RootPointer, 'shared'>,
   baseVersion: string | null | undefined,
   adapter: StorageAdapter
 ): Promise<void> {
-  const blob = encodeRootPointer(root);
+  const blob = encodeRootPointer({ ...root, shared: sharesChunks(adapter) });
   if (adapter.persistBlobIf && baseVersion !== undefined) {
     await adapter.persistBlobIf(rootKey(docKey), blob, baseVersion);
   } else {

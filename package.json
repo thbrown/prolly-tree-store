@@ -1,6 +1,6 @@
 {
   "name": "prolly-tree-store",
-  "version": "2.0.0",
+  "version": "2.0.0-rc.2",
   "description": "Merkle Prolly Tree storage library for syncing large JSON documents efficiently",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,8 +21,12 @@
   },
   "typesVersions": {
     "*": {
-      "gcs": ["./dist/adapters/gcs.d.ts"],
-      "indexeddb": ["./dist/adapters/indexeddb.d.ts"]
+      "gcs": [
+        "./dist/adapters/gcs.d.ts"
+      ],
+      "indexeddb": [
+        "./dist/adapters/indexeddb.d.ts"
+      ]
     }
   },
   "files": [

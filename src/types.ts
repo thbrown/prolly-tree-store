@@ -137,7 +137,8 @@ export interface PartitionerOptions {
    * then stored once, and `snapshot` copies a document with one small write.
    *
    * Nothing but `gc` ever deletes chunks in this mode, so it has to be run now
-   * and then. Every store that opens these documents must set this option.
+   * and then. Every store that opens these documents must set this option: one
+     * that does not gets a `SharedChunksMismatchError`.
    */
   sharedChunks?: boolean;
   /**
@@ -198,6 +199,7 @@ export interface RootPointer {
   entryHash: Uint8Array; // chunk-size-independent fingerprint
   chunkSize: number;
   calibratedAt: number; // unix ms
+  shared: boolean; // whether the chunks are stored with the group's — see sharedChunks
 }
 
 export type TreeNode = LeafNode | InternalNode;
@@ -210,9 +212,10 @@ export type TreeNode = LeafNode | InternalNode;
  * v2 made container shape explicit (see ARRAY_MARKER), fixed array indices to be
  * dense, and stopped double-escaping pointer segments. v3 added per-child entry
  * hashes and first keys to internal nodes so `patch` can re-chunk incrementally.
+ * v5 records in the root pointer whether a document uses `sharedChunks`.
  * Earlier trees are not readable.
  */
-export const FORMAT_VERSION = 4;
+export const FORMAT_VERSION = 5;
 
 export const ROOT_PREFIX = '__root__/';
 export const CHUNK_PREFIX = 'chunks/';

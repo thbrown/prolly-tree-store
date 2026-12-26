@@ -14,11 +14,11 @@ import type { ContentHash, InternalNode, JSONPatchDocument, JSONPointer, JSONVal
 import { toPatch } from './types.js';
 import * as jsonpatch from 'fast-json-patch';
 import { ConcurrentModificationError } from './errors.js';
-import { decodeRootPointer, decodeValue, isArrayMarkerBytes } from './serialization.js';
+import { decodeValue, isArrayMarkerBytes } from './serialization.js';
 import { entryHashToContentHash } from './hashing.js';
 import { ancestorPrefixes, isUnderPrefix, joinKey, padIndex, pointerSegments, prefixUpperBound, relativeKey, treeKeyToPointer, unflattenEntries } from './encoding.js';
 import { existsPrefix, getEntry } from './prefix-scan.js';
-import { fetchNode, newNodeCache, rootKey, toHex } from './tree-utils.js';
+import { decodeRoot, fetchNode, newNodeCache, rootKey, toHex } from './tree-utils.js';
 import type { NodeCache } from './tree-utils.js';
 
 export interface DiffPageOptions {
@@ -533,8 +533,8 @@ export async function diffPage(
   const resume = options.after === undefined ? null : decodeResume(options.after);
 
   const [rootA, rootB] = await Promise.all([
-    keyA === null ? null : adapter.readBlob(rootKey(keyA)).then(decodeRootPointer),
-    adapter.readBlob(rootKey(keyB)).then(decodeRootPointer),
+    keyA === null ? null : adapter.readBlob(rootKey(keyA)).then(blob => decodeRoot(keyA, blob, adapter)),
+    adapter.readBlob(rootKey(keyB)).then(blob => decodeRoot(keyB, blob, adapter)),
   ]);
   const base = rootA && entryHashToContentHash(rootA.entryHash);
   const target = entryHashToContentHash(rootB.entryHash);

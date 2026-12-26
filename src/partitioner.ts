@@ -10,7 +10,6 @@ import type {
 } from './types.js';
 import { DEFAULT_CALIBRATION_TTL_MS } from './types.js';
 import { BlobNotFoundError, RetryableStorageError } from './errors.js';
-import { rootKey } from './tree-utils.js';
 import { get as treeGet, getRootHash as treeGetRootHash } from './tree-read.js';
 import { put as treePut, remove as treeRemove, gc as treeGc } from './tree-write.js';
 import { patch as treePatch } from './tree-patch.js';
@@ -18,7 +17,7 @@ import { diff as treeDiff } from './tree-diff.js';
 import { diffPage as treeDiffPage } from './diff-page.js';
 import type { DiffPage, DiffPageOptions } from './diff-page.js';
 import { calibrate, loadState } from './calibration.js';
-import { withSharedChunks, snapshot as treeSnapshot, gcGroup } from './shared-chunks.js';
+import { withSharedChunks, snapshot as treeSnapshot, removeShared, gcGroup } from './shared-chunks.js';
 
 function withWriteRetries(adapter: StorageAdapter, retries: number): StorageAdapter {
   const retry = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -234,8 +233,7 @@ export class ProllyTreeStore {
   // ── Deletion ───────────────────────────────────────────────────────────────
 
   async delete(key: KeyString): Promise<void> {
-    // Other documents may be using the same chunks; `gc` works out which are not.
-    if (this.shared) return this.shared.deleteBlob(rootKey(key));
+    if (this.shared) return removeShared(key, this.shared);
     return treeRemove(key, this.adapter);
   }
 
